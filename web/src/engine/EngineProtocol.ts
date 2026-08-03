@@ -100,6 +100,7 @@ export interface EngineRequests {
   setCompositeSkin: { on: boolean };
   setSmoothStress: { on: boolean };
   setMaterialStress: { on: boolean };
+  setSurfaceRecovery: { on: boolean };
   setCancelBuffer: { buf: SharedArrayBuffer };
   setProgressBuffer: { buf: SharedArrayBuffer };
   /** PrintedOpts object — serialized to JSON for the wasm API. */
@@ -268,6 +269,7 @@ export interface EngineResponses {
   setCompositeSkin: void;
   setSmoothStress: void;
   setMaterialStress: void;
+  setSurfaceRecovery: void;
   setCancelBuffer: void;
   setProgressBuffer: void;
   solvePrinted: SolveResult<PrintedStats>;

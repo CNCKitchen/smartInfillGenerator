@@ -338,14 +338,63 @@ fn is_clean(grid: &VoxelGrid, cx: usize, cy: usize, cz: usize) -> bool {
 /// [`SURFACE_PATCH_CELLS`], take `a`. Because the patch is one-sided the fit
 /// extrapolates outward by a cell or so — which is exactly the step from the
 /// last trustworthy sample to the surface. Degenerate patches degrade in
-/// order: too few clean cells for a fit → the nearest clean value; none in
-/// range → the original value, unchanged.
+/// order: too few clean cells for a degree-1 fit (or all of them coplanar) →
+/// the degree-0 fit, the patch mean; none in range → the original value,
+/// unchanged.
 ///
 /// Recovering the derived SCALAR rather than the stress tensor is a deliberate
 /// simplification — the field pipeline produces one scalar at a time, and the
 /// alternative (six recoveries plus a re-derivation) buys accuracy the
 /// staircase does not justify.
+///
+/// Material-blind: only correct where the patch is ONE material. See
+/// [`recover_surface_material`] for the as-printed case.
 pub fn recover_surface(grid: &VoxelGrid, cells: &[f32]) -> Vec<f32> {
+    recover_surface_material(grid, cells, None)
+}
+
+/// Largest stiffness ratio two cells may differ by and still count as the same
+/// material for [`recover_surface_material`]. Generous enough to keep a
+/// composite-skin cell (a continuous blend of wall and infill) with its
+/// neighbours, far too tight to bridge a skin→infill step: at 15 % gyroid the
+/// step is ~17×, and even 60 % infill is ~2.2×.
+pub const MATERIAL_STEP: f32 = 1.25;
+
+/// Relative error carried by an UN-recovered boundary reading — the staircase
+/// pollution F3 exists to remove, measured across the Tier-7 cases as a 10–20 %
+/// scatter of the boundary cells about the recovered field. It is the yardstick
+/// the fit's own uncertainty is compared against: a fit determined better than
+/// this replaces the reading, one determined worse leaves it alone.
+pub const RAW_NOISE: f64 = 0.15;
+
+/// How much a patch must SPAN in a direction before the fit is allowed a slope
+/// there, as a second moment per cell (cell²) — i.e. a spread of `sqrt(0.05)` ≈
+/// 0.22 cells. A patch with real extent carries 2…4 cell² per direction and is
+/// unaffected; a single-layer patch carries 0 in its normal direction and gets
+/// the patch mean instead of a noise-driven extrapolation.
+pub const FIT_RANK_TOL: f64 = 0.20;
+
+/// [`recover_surface`] with the patch restricted to cells of the SAME MATERIAL
+/// as the boundary cell being recovered — `factor` is the per-cell stiffness
+/// share the stress was evaluated with (`eps::material_factor`).
+///
+/// An as-printed part is not homogeneous: a wall cell reads ~1/rel(ρ) times its
+/// infill neighbour, which at 15 % gyroid is a factor of 17. The degree-1 patch
+/// fit assumes a smooth field, so a patch straddling that step extrapolates a
+/// step function outward — and since the mix of wall and infill cells inside
+/// the patch changes from one boundary cell to the next, the recovered surface
+/// comes out in plateaus with hard edges instead of a gradient, with an
+/// inflated peak. Measured on the hook sample at 15 % infill: mean triangle
+/// spread 0.35 recovered vs 0.26 raw, peak +51 %; at 100 % infill (no step)
+/// recovery helps, exactly as on a solid part.
+///
+/// `None` (or a uniform `factor`) reproduces the material-blind fit exactly,
+/// so every homogeneous result is untouched.
+pub fn recover_surface_material(
+    grid: &VoxelGrid,
+    cells: &[f32],
+    factor: Option<&[f32]>,
+) -> Vec<f32> {
     let (nx, ny, nz) = (grid.nx, grid.ny, grid.nz);
     let clean: Vec<bool> = {
         let mut c = vec![false; nx * ny * nz];
@@ -359,6 +408,27 @@ pub fn recover_surface(grid: &VoxelGrid, cells: &[f32]) -> Vec<f32> {
         c
     };
     let r = SURFACE_PATCH_CELLS;
+    // Same material? Blind (always true) unless a stiffness field came in.
+    let f = factor.filter(|f| f.len() == cells.len());
+    let same_material = |i: usize, j: usize| -> bool {
+        match f {
+            None => true,
+            Some(f) => {
+                let (a, b) = (f[i].max(1e-9), f[j].max(1e-9));
+                a.max(b) <= MATERIAL_STEP * a.min(b)
+            }
+        }
+    };
+    // WHERE the answer is wanted. A boundary cell's value is painted on the
+    // part's real surface, which is not its centre: a cut cell with occupancy
+    // `occ` has its surface at `(occ − ½)·h` along the outward normal (the
+    // plane-cut relation), so the centre sits anywhere from half a cell inside
+    // the surface to half a cell outside the material. Evaluating the fit at
+    // the centre therefore reads the field at a distance that swings by a whole
+    // cell as the staircase steps around a curved wall — which paints bars
+    // across a bore, and reads a concentration low everywhere because the
+    // centre is inboard of the surface exactly where the gradient is steepest.
+    let cut = cut_normals(grid);
     let mut out = cells.to_vec();
     for cz in 0..nz {
         for cy in 0..ny {
@@ -371,8 +441,8 @@ pub fn recover_surface(grid: &VoxelGrid, cells: &[f32]) -> Vec<f32> {
                 // this cell (so the answer is the constant term).
                 let mut a = [[0f64; 4]; 4];
                 let mut b = [0f64; 4];
+                let mut svv = 0f64;
                 let mut n = 0usize;
-                let mut near: Option<(i64, f32)> = None;
                 for dz in -r..=r {
                     for dy in -r..=r {
                         for dx in -r..=r {
@@ -387,7 +457,7 @@ pub fn recover_surface(grid: &VoxelGrid, cells: &[f32]) -> Vec<f32> {
                                 continue;
                             }
                             let cj = (z as usize * ny + y as usize) * nx + x as usize;
-                            if !clean[cj] {
+                            if !clean[cj] || !same_material(ci, cj) {
                                 continue;
                             }
                             let v = cells[cj] as f64;
@@ -398,24 +468,73 @@ pub fn recover_surface(grid: &VoxelGrid, cells: &[f32]) -> Vec<f32> {
                                 }
                                 b[i] += p[i] * v;
                             }
+                            svv += v * v;
                             n += 1;
-                            let d2 = dx * dx + dy * dy + dz * dz;
-                            if near.map_or(true, |(bd, _)| d2 < bd) {
-                                near = Some((d2, cells[cj]));
-                            }
                         }
                     }
                 }
                 if n == 0 {
                     continue; // nothing clean in range — leave the raw value
                 }
-                if n >= 4 {
-                    if let Some(x) = solve4(a, b) {
-                        out[ci] = x[0] as f32;
-                        continue;
+                // Solve the fit in the patch's OWN frame: about its centroid,
+                // where the constant term is the mean and the slope decouples
+                // from it. That is what lets an unresolvable direction be
+                // dropped without disturbing the directions that are resolved
+                // (see `slope_ranked`), and the answer is then the mean carried
+                // from the centroid to this cell along the surviving slopes.
+                let inv = 1.0 / n as f64;
+                let mean = [a[0][1] * inv, a[0][2] * inv, a[0][3] * inv];
+                let vbar = b[0] * inv;
+                let mut m = [[0f64; 3]; 3];
+                let mut rhs = [0f64; 3];
+                for i in 0..3 {
+                    for j in 0..3 {
+                        m[i][j] = a[i + 1][j + 1] - n as f64 * mean[i] * mean[j];
                     }
+                    rhs[i] = b[i + 1] - n as f64 * mean[i] * vbar;
                 }
-                out[ci] = near.unwrap().1;
+                // Offset from the cell centre to the surface, in CELL units —
+                // the point the fit is asked for. Zero where the cut normal is
+                // degenerate (an isolated or symmetric cell), which is the old
+                // cell-centre behaviour.
+                let occ = grid.scale[ci].clamp(0.0, 1.0) as f64;
+                let cn = cut[ci];
+                let at = [
+                    cn[0] as f64 * (occ - 0.5),
+                    cn[1] as f64 * (occ - 0.5),
+                    cn[2] as f64 * (occ - 0.5),
+                ];
+                let off = [at[0] - mean[0], at[1] - mean[1], at[2] - mean[2]];
+                let (s, rank, qform) = slope_ranked(m, rhs, FIT_RANK_TOL * n as f64, off);
+                // The fit's answer AT THE SURFACE, and how well determined it
+                // is: `σ²·(1/n + offᵀM⁺off)`, the standard variance of a linear
+                // prediction, with σ² the fit's own residual scatter.
+                let d = s[0] * off[0] + s[1] * off[1] + s[2] * off[2];
+                let fit = vbar + d;
+                let syy = (svv - n as f64 * vbar * vbar).max(0.0);
+                let rss = (syy - (s[0] * rhs[0] + s[1] * rhs[1] + s[2] * rhs[2])).max(0.0);
+                let dof = (n as f64 - 1.0 - rank as f64).max(1.0);
+                let var_fit = (rss / dof) * (inv + qform);
+                // Blend against the cell's OWN reading, not against the patch
+                // mean. Both are estimates of the same surface value with
+                // different failure modes: the raw reading carries the
+                // staircase (a fixed relative error, `RAW_NOISE`), the fit
+                // carries the variance above. Inverse-variance weighting picks
+                // whichever is better determined, continuously.
+                //
+                // The endpoint matters more than the weighting. Collapsing an
+                // unsupported fit to the patch MEAN — the interior, two cells
+                // in — reads a stress concentration low by ~30 % and paints
+                // whatever the local patch composition happens to be, which is
+                // the mottled bore this replaced. Collapsing to the raw reading
+                // instead leaves the un-recovered field exactly where the fit
+                // has nothing to say, and F3 keeps every cell where it does:
+                // a thick clean interior gives σ_fit ≈ 0 and full recovery, a
+                // 3-cell printed skin gives σ_fit ≫ and the reading stands.
+                let raw = cells[ci] as f64;
+                let var_raw = (RAW_NOISE * raw).powi(2);
+                let w = if var_raw + var_fit > 0.0 { var_raw / (var_raw + var_fit) } else { 0.0 };
+                out[ci] = (raw + w * (fit - raw)) as f32;
             }
         }
     }
@@ -547,40 +666,95 @@ pub fn surface_band_where(
     })
 }
 
-/// Gaussian elimination with partial pivoting on a 4×4 SPD normal-equation
-/// system; `None` when it is singular (a degenerate, e.g. coplanar, patch).
-fn solve4(mut a: [[f64; 4]; 4], mut b: [f64; 4]) -> Option<[f64; 4]> {
-    // Scale-free singularity test: the patch geometry is in cell units, so the
-    // pivots are O(patch size) and an absolute floor is meaningful.
-    for k in 0..4 {
-        let mut p = k;
-        for i in k + 1..4 {
-            if a[i][k].abs() > a[p][k].abs() {
-                p = i;
+/// Least-squares slope of the patch fit, with unresolved directions DROPPED
+/// rather than inverted: `m` is the centred second-moment matrix of the patch
+/// (symmetric, positive semi-definite), `rhs` its cross-moment with the values,
+/// `tol` the smallest moment a direction must carry to be trusted.
+///
+/// The pseudo-inverse is the whole point. A patch that lies in a plane — a flat
+/// face whose same-material clean cells are a single layer — is singular in the
+/// normal direction, and one that lies ALMOST in a plane is worse: it inverts,
+/// and hands back a slope whose size is set by rounding noise over a near-zero
+/// moment. Extrapolating that slope a cell outward is what paints hot and cold
+/// blotches on neighbouring surface cells. Dropping the offending
+/// eigen-direction costs nothing in the directions that ARE resolved, so a
+/// healthy patch still reproduces a linear field exactly.
+///
+/// Returns the slope, the RANK it was built from (the fit's degrees of
+/// freedom), and `offᵀ M⁺ off` — the variance factor of the value extrapolated
+/// to `off`, which is how the caller prices the extrapolation it is about to
+/// make.
+fn slope_ranked(
+    m: [[f64; 3]; 3],
+    rhs: [f64; 3],
+    tol: f64,
+    off: [f64; 3],
+) -> ([f64; 3], usize, f64) {
+    let (lambda, q) = jacobi3(m);
+    let mut s = [0f64; 3];
+    let mut rank = 0usize;
+    let mut qform = 0f64;
+    for k in 0..3 {
+        if lambda[k] <= tol {
+            continue; // a direction the patch does not span — no slope from it
+        }
+        rank += 1;
+        let u = [q[0][k], q[1][k], q[2][k]];
+        let c = (u[0] * rhs[0] + u[1] * rhs[1] + u[2] * rhs[2]) / lambda[k];
+        for i in 0..3 {
+            s[i] += c * u[i];
+        }
+        let p = u[0] * off[0] + u[1] * off[1] + u[2] * off[2];
+        qform += p * p / lambda[k];
+    }
+    (s, rank, qform)
+}
+
+/// Eigenvalues and eigenvectors (as COLUMNS of the returned matrix) of a
+/// symmetric 3×3, by cyclic Jacobi rotations. Small and exact enough that the
+/// patch fit can ask which directions it actually resolves.
+fn jacobi3(mut a: [[f64; 3]; 3]) -> ([f64; 3], [[f64; 3]; 3]) {
+    let mut v = [[1f64, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let scale = a[0][0].abs().max(a[1][1].abs()).max(a[2][2].abs()).max(1e-300);
+    for _ in 0..16 {
+        // Zero the largest off-diagonal entry, repeatedly.
+        let (mut p, mut q, mut off) = (0usize, 1usize, 0f64);
+        for i in 0..3 {
+            for j in i + 1..3 {
+                if a[i][j].abs() > off {
+                    off = a[i][j].abs();
+                    p = i;
+                    q = j;
+                }
             }
         }
-        if a[p][k].abs() < 1e-9 {
-            return None;
+        if off <= 1e-14 * scale {
+            break;
         }
-        a.swap(k, p);
-        b.swap(k, p);
-        for i in k + 1..4 {
-            let f = a[i][k] / a[k][k];
-            for j in k..4 {
-                a[i][j] -= f * a[k][j];
+        let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+        let sign = if theta >= 0.0 { 1.0 } else { -1.0 };
+        let t = sign / (theta.abs() + (theta * theta + 1.0).sqrt());
+        let c = 1.0 / (t * t + 1.0).sqrt();
+        let s = t * c;
+        let (app, aqq, apq) = (a[p][p], a[q][q], a[p][q]);
+        a[p][p] = c * c * app - 2.0 * s * c * apq + s * s * aqq;
+        a[q][q] = s * s * app + 2.0 * s * c * apq + c * c * aqq;
+        a[p][q] = 0.0;
+        a[q][p] = 0.0;
+        for k in 0..3 {
+            if k != p && k != q {
+                let (akp, akq) = (a[k][p], a[k][q]);
+                a[k][p] = c * akp - s * akq;
+                a[p][k] = a[k][p];
+                a[k][q] = s * akp + c * akq;
+                a[q][k] = a[k][q];
             }
-            b[i] -= f * b[k];
+            let (vkp, vkq) = (v[k][p], v[k][q]);
+            v[k][p] = c * vkp - s * vkq;
+            v[k][q] = s * vkp + c * vkq;
         }
     }
-    let mut x = [0f64; 4];
-    for k in (0..4).rev() {
-        let mut s = b[k];
-        for j in k + 1..4 {
-            s -= a[k][j] * x[j];
-        }
-        x[k] = s / a[k][k];
-    }
-    Some(x)
+    ([a[0][0], a[1][1], a[2][2]], v)
 }
 
 /// Selected scalar per cell (cell-center evaluation); 0.0 for void cells.
@@ -979,12 +1153,16 @@ mod tests {
     /// boundary cells — the degree-1 patch fit is exact for its own basis, so
     /// any deviation is a bug in the fit, the patch gathering, or the
     /// clean-cell predicate rather than an approximation.
+    ///
+    /// "At the boundary cell" means at the point the value is PAINTED — the
+    /// surface, `(occ − ½)` cells along the outward normal — not the cell
+    /// centre. On a solid box that is half a cell out along the cut normal.
     #[test]
     fn surface_recovery_is_exact_on_a_linear_field() {
         let grid = VoxelGrid::solid_box(5, 5, 5, 1.0);
-        let f = |cx: usize, cy: usize, cz: usize| {
-            2.0 + 3.0 * cx as f32 - 5.0 * cy as f32 + 7.0 * cz as f32
-        };
+        let fx = |x: f32, y: f32, z: f32| 2.0 + 3.0 * x - 5.0 * y + 7.0 * z;
+        let f = |cx: usize, cy: usize, cz: usize| fx(cx as f32, cy as f32, cz as f32);
+        let cutn = cut_normals(&grid);
         let mut cells = vec![0f32; 125];
         for cz in 0..5 {
             for cy in 0..5 {
@@ -1010,14 +1188,105 @@ mod tests {
             for cy in 0..5 {
                 for cx in 0..5 {
                     let i = (cz * 5 + cy) * 5 + cx;
+                    let n = cutn[i];
+                    let d = grid.scale[i] - 0.5; // occ = 1 -> half a cell out
+                    let want = fx(
+                        cx as f32 + d * n[0],
+                        cy as f32 + d * n[1],
+                        cz as f32 + d * n[2],
+                    );
                     assert!(
-                        (out[i] - cells[i]).abs() < 1e-3,
-                        "cell ({cx},{cy},{cz}): recovered {} want {}",
+                        (out[i] - want).abs() < 1e-3,
+                        "cell ({cx},{cy},{cz}): recovered {} want {want}",
                         out[i],
-                        cells[i]
                     );
                 }
             }
+        }
+    }
+
+    /// A printed part is two materials, and the patch fit must not average
+    /// across the step. Plate with a 2-cell skin at full stiffness around an
+    /// infill core at 6 % of it, carrying a field that is smooth WITHIN each
+    /// material and 17× apart between them — the as-printed stress read-back in
+    /// miniature. The material-blind fit extrapolates the STEP and lands far
+    /// off (here +77 %); the gated one stays on the skin's own field.
+    #[test]
+    fn surface_recovery_does_not_average_across_the_skin_infill_step() {
+        let (nx, ny, nz) = (9usize, 9, 9);
+        let grid = VoxelGrid::solid_box(nx, ny, nz, 1.0);
+        let skin = |cx: usize, cy: usize, cz: usize| {
+            cx < 2 || cy < 2 || cz < 2 || cx >= nx - 2 || cy >= ny - 2 || cz >= nz - 2
+        };
+        let mut factor = vec![0f32; nx * ny * nz];
+        let mut cells = vec![0f32; nx * ny * nz];
+        for cz in 0..nz {
+            for cy in 0..ny {
+                for cx in 0..nx {
+                    let i = (cz * ny + cy) * nx + cx;
+                    // Smooth in-plane gradient, 17× lower in the soft core.
+                    let g = 10.0 + cx as f32;
+                    let s = skin(cx, cy, cz);
+                    factor[i] = if s { 1.0 } else { 0.06 };
+                    cells[i] = if s { g } else { g * 0.06 };
+                }
+            }
+        }
+        let gated = recover_surface_material(&grid, &cells, Some(&factor));
+        let blind = recover_surface(&grid, &cells);
+        // Top face centre: skin, true value 10 + cx.
+        for cx in 3..6 {
+            let i = ((nz - 1) * ny + 4) * nx + cx;
+            let want = 10.0 + cx as f32;
+            assert!(
+                (gated[i] - want).abs() < 0.05 * want,
+                "gated surface stays on the skin at cx={cx}: {} want {want}",
+                gated[i]
+            );
+            assert!(
+                (blind[i] - want).abs() > 0.25 * want,
+                "the material-blind fit must be visibly wrong at cx={cx}: {} vs {want}",
+                blind[i]
+            );
+        }
+    }
+
+    /// A patch with no extent in one direction — the shape a printed skin makes
+    /// on a flat face — must not produce an extrapolation at all in that
+    /// direction, however the values inside it scatter. Before the rank
+    /// truncation, a near-planar patch inverted to a noise-driven slope and
+    /// threw the surface cell far outside the data it came from, which is what
+    /// painted hot and cold blotches side by side.
+    #[test]
+    fn surface_recovery_never_extrapolates_a_direction_the_patch_cannot_see() {
+        // 7×7×4: only cz = 1..2 can be clean, and with the bottom two rows
+        // masked off as a different material only ONE clean layer remains.
+        let (nx, ny, nz) = (7usize, 7, 4);
+        let grid = VoxelGrid::solid_box(nx, ny, nz, 1.0);
+        let mut factor = vec![1f32; nx * ny * nz];
+        let mut cells = vec![0f32; nx * ny * nz];
+        let mut seed = 12345u32;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / (1 << 24) as f32 - 0.5
+        };
+        for cz in 0..nz {
+            for cy in 0..ny {
+                for cx in 0..nx {
+                    let i = (cz * ny + cy) * nx + cx;
+                    if cz == 0 {
+                        factor[i] = 0.05; // a second material, gated out
+                    }
+                    cells[i] = 100.0 + 4.0 * rnd();
+                }
+            }
+        }
+        let out = recover_surface_material(&grid, &cells, Some(&factor));
+        for (i, &v) in out.iter().enumerate() {
+            assert!(
+                (90.0..=110.0).contains(&v),
+                "cell {i} recovered {v} — outside the range the patch data spans",
+            );
         }
     }
 

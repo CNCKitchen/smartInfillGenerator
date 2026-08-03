@@ -754,6 +754,13 @@ interface AppState {
    *  occupancy-scaled value — removes the curved-skin staircase stripes.
    *  Display-side only; the safety factor is unchanged. */
   materialStress: boolean;
+  /** Paint the SURFACE-RECOVERED field instead of the raw read-back: every
+   *  boundary cell shows a patch fit of the clean interior around it rather
+   *  than its own staircase-polluted reading. Off by default — the fit is
+   *  degree-1, so it reads a stress CONCENTRATION low (see the wasm
+   *  `surface_recovery` note); the recovered value is still what the
+   *  mesh-stability band is measured from. Display-side only. */
+  surfaceRecovery: boolean;
   /** Include the interlayer SHEAR term in the layer-adhesion criterion
    *  (DESIGN §15 dec. 1). Off = pure tension across the layers. Affects the
    *  sfz/sf fields, the orientation sweep and its preview — display-side
@@ -1247,6 +1254,7 @@ interface AppState {
   setSmoothStress(on: boolean): void;
   setLayerShear(on: boolean): void;
   setMaterialStress(on: boolean): void;
+  setSurfaceRecovery(on: boolean): void;
   /** Flip between smooth and discrete (banded) result contours. */
   toggleBandedContour(): void;
   /** Set the discrete band count (turns banding on); clamped to MIN..MAX. */
@@ -2735,6 +2743,7 @@ async function applyActiveSet(set: SetState, get: () => AppState, mask: boolean[
     await engine.setCompositeSkin(get().compositeSkin);
     await engine.setSmoothStress(get().smoothStress);
     await engine.setMaterialStress(get().materialStress);
+      await engine.setSurfaceRecovery(get().surfaceRecovery);
     await engine.setLayerShear(get().layerShear);
     // 5. Segmentation source: the reply's patches are the load default (CAD
     //    faces for STEP, engine crease default otherwise) — restore the
@@ -4179,6 +4188,7 @@ function collectSettings(s: AppState) {
     anisotropicInfill: s.anisotropicInfill,
     smoothStress: s.smoothStress,
     materialStress: s.materialStress,
+    surfaceRecovery: s.surfaceRecovery,
     analyzeMode: s.analyzeMode,
     buildBedTemp: s.buildBedTemp,
     buildChamberTemp: s.buildChamberTemp,
@@ -4375,6 +4385,7 @@ export const useStore = create<AppState>((set, get) => ({
   smoothStress: true,
   layerShear: true,
   materialStress: true,
+  surfaceRecovery: false,
   bandedContour: false,
   bandCount: CONTOUR_BANDS,
   colorSteps: CONTOUR_BANDS,
@@ -4590,6 +4601,7 @@ export const useStore = create<AppState>((set, get) => ({
       await engine.setCompositeSkin(get().compositeSkin);
       await engine.setSmoothStress(get().smoothStress);
       await engine.setMaterialStress(get().materialStress);
+      await engine.setSurfaceRecovery(get().surfaceRecovery);
       await engine.setLayerShear(get().layerShear);
       const freshStep = makeLoadStep("Load step 1");
       set({
@@ -5926,6 +5938,21 @@ export const useStore = create<AppState>((set, get) => ({
     })();
   },
 
+  setSurfaceRecovery(on) {
+    set({ surfaceRecovery: on });
+    if (!get().model) return;
+    void (async () => {
+      await engine.setSurfaceRecovery(on);
+      // Pure post-processing: the solution stands, the fields are re-fetched.
+      session.clearAllFields();
+      clearEnvelopeCache();
+      if (get().hasResult) {
+        await pushScalarField(set, get);
+        await refreshMinSf(set, get);
+      }
+    })();
+  },
+
   setMaterialStress(on) {
     set({ materialStress: on });
     if (!get().model) return;
@@ -6151,7 +6178,12 @@ export const useStore = create<AppState>((set, get) => ({
         card: s.refine?.card ?? null,
         halfCells: REFINE_HALF_CELLS,
         tier: 4,
-        surface: s.refine?.surface ?? "stl",
+        // Cells, not the part surface: the refined sub-grid's own hull is the
+        // mesh the reported number was read off, and it shows the refinement
+        // plainly — the part surface has to be clipped to the box and carries
+        // the same staircase the refinement exists to see past. Sticky within
+        // a session once the user picks the other one.
+        surface: s.refine?.surface ?? "voxel",
         plan: null,
         result: null,
         range: null,
@@ -8053,6 +8085,7 @@ export const useStore = create<AppState>((set, get) => ({
         anisotropicInfill: st.anisotropicInfill ?? false,
         smoothStress: st.smoothStress,
         materialStress: st.materialStress,
+        surfaceRecovery: st.surfaceRecovery ?? false,
         analyzeMode: projIso ? "solid" : st.analyzeMode,
         // Pre-temperature-ladder projects lack the temps (and older files may
         // carry a now-removed `buildMaterial` preset id — silently ignored;
@@ -8116,6 +8149,7 @@ export const useStore = create<AppState>((set, get) => ({
       // Session display setting, not part of the project manifest.
       await engine.setLayerShear(get().layerShear);
       await engine.setMaterialStress(st.materialStress);
+      await engine.setSurfaceRecovery(st.surfaceRecovery ?? false);
       // Replay the saved orientation (clears the engine grid + opt; restore
       // rebuilds them), then push the loads/supports.
       if (Array.isArray(mf.transform) && mf.transform.length === 12) {

@@ -275,6 +275,13 @@ export class ColorManager {
     signed = false,
     range: { min: number; max: number } | null = null
   ) {
+    // Any scalar push — installing a stress/strain field OR clearing back to
+    // displacement coloring — hands the legend a range that belongs to THAT
+    // field. Drop the de-dupe so the next displacement repaint always re-reports
+    // its own bounds; without this, switching (say) εvM → |u| leaves the legend
+    // showing the strain bounds labeled "mm", because |u|'s range is unchanged
+    // since it was last reported and reportDispRange swallows it.
+    this.lastDispRange = null;
     if (values && values.length) {
       let min: number;
       let max: number;

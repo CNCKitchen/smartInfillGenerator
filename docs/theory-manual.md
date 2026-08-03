@@ -846,16 +846,36 @@ displayed σ₁ is not the same quantity as the σ₁ that Tier-7 case 7.2 repor
 `Kt(σ₁)`: that harness recovers the six components to the nodes first and takes
 the principals at the sample point. Expect the two to differ near a peak.
 
-**Boundary cells are excluded from the fit by default.** Ahead of nodal
-recovery, `stress::recover_surface` replaces each cut cell's value with a
-degree-1 fit over the clean interior cells within two cells (occupancy 1 on all
-six faces), degrading to nearest-clean and then to the raw value when no clean
-patch exists — as on a wall only two cells thick. This is what makes the
-displayed peak converge under refinement; see Verification Manual §6b for the
-measured crossover at ~10–15 cells per feature radius, below which it under-reads
-and the un-recovered `bound` is the better number. Toggle with
-`Model::set_surface_recovery`; the criterion (`sf…`) fields are excluded so the
-plot stays what the reported number is computed from.
+**Boundary cells can be excluded from the fit, but are not by default.**
+`stress::recover_surface_material` replaces a cut cell's value with a degree-1
+fit over the clean interior cells within two cells (occupancy 1 on all six
+faces), evaluated at the SURFACE — `(occ − ½)` cells along the cut normal, not
+at the cell centre — and blended back toward the cell's own reading by inverse
+variance wherever the fit is poorly determined. It is what makes the displayed
+peak converge under refinement, and it is **off for the painted field**: a
+degree-1 fit cannot see curvature, so it reads a stress concentration low (−9.5 %
+on Kirsch at 10 cells per radius against the raw reading's −7.6 %, and −28 % on
+the bore of the printed hook sample, Verification Manual case 7.14). The picture
+therefore shows the raw, conservative read-back, and the recovered value is
+reported as a number beside it — `field_uncertainty`'s `peak` against the raw
+`bound`, and the band between them. Toggle the display with
+`Model::set_surface_recovery` (viewer: "surface recovery"); the criterion (`sf…`)
+fields never take it, so the plot stays what the reported number is computed
+from.
+
+**The fit is per material, and only extrapolates what the patch resolves.** A
+printed part is not homogeneous: the skin sits at full stiffness around a core at
+`rel(ρ)`, a factor of ~17 at 15 % gyroid, and a degree-1 fit across that step
+extrapolates the step itself. The patch is therefore restricted to cells within
+1.25× of the boundary cell's own stiffness share, which is a no-op on any
+homogeneous (solid) field and keeps a composite-skin cell with its neighbours.
+Restricting to the skin can leave a patch one clean layer thick, so the fit is
+taken about the patch centroid, drops any direction carrying less than
+`FIT_RANK_TOL` of second moment, and shrinks the remaining extrapolation by its
+own signal-to-noise — a locally linear field, having zero residual, is still
+reproduced exactly. Without these two rules the as-printed surface came out in
+plateaus with hard edges and a peak 51 % above the un-recovered bound
+(Verification Manual, case 7.14).
 
 ### 11.4 Visualization
 

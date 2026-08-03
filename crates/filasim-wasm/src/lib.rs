@@ -18,7 +18,7 @@ use filasim_core::solve::{
 };
 use filasim_core::stress::{
     cell_field_cut, cell_field_eigen, cut_normals, material_factor, recover_nodal,
-    recover_nodal_where, recover_surface, surface_band,
+    recover_nodal_where, recover_surface_material, surface_band,
     FieldKind,
 };
 use filasim_core::threemf::{export_orca_3mf, export_stl_zip, import_3mf, weld};
@@ -647,12 +647,27 @@ pub struct Model {
     /// each cell's center value flat. Removes the staircase checkerboard.
     /// Display-side only — the solution is untouched.
     smooth_stress: bool,
-    /// Surface recovery on/off (default ON). The peak of a voxel stress field
-    /// sits on the cells the staircase runs through, and that maximum does not
-    /// converge — it scatters with where the steps happen to land. With this
-    /// on, every boundary cell's displayed value is a linear patch fit of the
-    /// clean interior around it (`stress::recover_surface`) instead of its own
-    /// polluted reading. Interior cells are untouched either way.
+    /// Surface recovery on/off (default **OFF** — see below). The peak of a
+    /// voxel stress field sits on the cells the staircase runs through, and that
+    /// maximum does not converge — it scatters with where the steps happen to
+    /// land. With this on, every boundary cell's displayed value is a linear
+    /// patch fit of the clean interior around it
+    /// (`stress::recover_surface_material`) instead of its own polluted reading.
+    /// Interior cells are untouched either way.
+    ///
+    /// **Why it does not paint by default.** A degree-1 fit cannot see the
+    /// curvature of a stress concentration, so it extrapolates from cells two
+    /// deep and reads the peak LOW — the documented downward bias (Verification
+    /// Manual §6b: −13.6 % on Kirsch at 10 cells per radius, where the raw
+    /// reading is −7.6 %). On an as-printed part it is worse: the clean
+    /// same-material interior is a 3-cell skin, and measured on the hook sample
+    /// the bore peak came back 38.4 MPa against the raw reading's 52.6 — turning
+    /// the hottest place on the part into a local minimum, with the residual
+    /// patch-to-patch scatter left visible on top of it. So the picture shows
+    /// the CONSERVATIVE field, and the recovered value stays where it is
+    /// reported as a number with its band beside it (`field_uncertainty`,
+    /// `sfStable`, the refinement card). Turn this on to paint the mesh-stable
+    /// estimate instead.
     surface_recovery: bool,
     /// Material (occupancy-decoupled) stress display. The reported stress and
     /// the SF allowable are evaluated with the cell's MATERIAL density factor
@@ -1021,7 +1036,7 @@ impl Model {
             composite_skin: false,
             smooth_stress: false,
             material_stress: true,
-            surface_recovery: true,
+            surface_recovery: false,
             grid: None,
             solver_cache: None,
             solution: None,
@@ -3389,6 +3404,12 @@ impl Model {
                 None => (factor, None),
             };
         let mat: &[f32] = factor;
+        // WHICH MATERIAL each cell is, for the surface-recovery patch gate.
+        // Always the occupancy-free share, whatever the `material_stress`
+        // display toggle says: a half-covered cut cell is the same material as
+        // the full cell beside it, and gating on the occupancy-scaled eps would
+        // cut every cut cell off from its own interior.
+        let mat_id = material_factor(grid, eps);
         // DESIGN §21 / F1: the occupancy decoupling is DIRECTIONAL — the
         // in-plane block of a cut cell keeps the 1/occ, the traction on the
         // cut face does not (see `stress::decouple_traction`). Needs the cut
@@ -3468,12 +3489,30 @@ impl Model {
         // purpose — they must stay exactly the field the reported number is
         // computed from (§20 dec. 7), and that number comes from the core
         // `sf_cells` path, which does its own masked smoothing.
+        // The patch is restricted to cells of the same MATERIAL as the boundary
+        // cell (`mat` = the per-cell stiffness share). On an as-printed part the
+        // skin→infill step is a real discontinuity — extrapolating a degree-1
+        // fit across it paints plateaus instead of a gradient and inflates the
+        // peak. A homogeneous (solid) field is unaffected: every cell matches.
         let recover = |c: Vec<f32>, _this: &Self| -> Vec<f32> {
-            if recover_on && !matches!(kind, "sfx" | "sfmx" | "sfzx") {
-                recover_surface(grid, &c)
+            let mut c = if recover_on && !matches!(kind, "sfx" | "sfmx" | "sfzx") {
+                recover_surface_material(grid, &c, Some(&mat_id))
             } else {
                 c
+            };
+            // A safety factor is capped at SF_CAP before any of this; the fit
+            // and the nodal average that follow can carry a cell a float hair
+            // past it (measured: 10.000116 on 168 of 88 428 vertices). Put it
+            // back inside its own documented range — the cap is a contract the
+            // legend and the readouts are written against.
+            if kind.starts_with("sf") {
+                for v in c.iter_mut() {
+                    if v.is_finite() {
+                        *v = v.min(SF_CAP).max(0.0);
+                    }
+                }
             }
+            c
         };
         Ok(recover(match kind {
             "sfm" => sf_material(),
@@ -3945,8 +3984,13 @@ impl Model {
     ) -> Result<(f64, f64, serde_json::Value), JsValue> {
         // A safety factor is a MINIMUM; a stress is a maximum.
         let is_sf = kind == "sf";
-        let recovered = self.run_cell_values(run, kind, self.surface_recovery);
+        // The BAND is always recovered-vs-raw — it is the gap between the two
+        // conventions, so it cannot be read off whichever one is on screen. The
+        // headline still follows the display (§27 dec. 11), which is now the
+        // raw reading by default.
+        let recovered = self.run_cell_values(run, kind, true);
         let raw = self.run_cell_values(run, kind, false);
+        let shown: &[f32] = if self.surface_recovery { &recovered } else { &raw };
         let pick = |v: &[f32]| -> Option<(f64, usize)> {
             v.iter()
                 .zip(&run.score)
@@ -3958,7 +4002,7 @@ impl Model {
                     _ => Some(c),
                 })
         };
-        let (value, at) = pick(&recovered).ok_or_else(|| {
+        let (value, at) = pick(shown).ok_or_else(|| {
             err("the refinement scored no cells — the box is entirely boundary shell")
         })?;
         // The band: recovered vs un-recovered, measured over the SAME scored
@@ -4154,7 +4198,9 @@ impl Model {
             )
         };
         if recover_on {
-            recover_surface(g, &cells)
+            // Same material gate as the global path — a submodel of a printed
+            // part carries the same skin/infill step.
+            recover_surface_material(g, &cells, Some(&material_factor(g, &run.eps)))
         } else {
             cells
         }
@@ -4558,7 +4604,11 @@ impl Model {
         // gap is how much of the safety factor is staircase. Purely additive —
         // `sf` itself is untouched, so no result moves.
         let sf_stable = {
-            let rec = filasim_core::stress::recover_surface(grid, &sm);
+            let rec = filasim_core::stress::recover_surface_material(
+                grid,
+                &sm,
+                Some(&material_factor(grid, eps)),
+            );
             filasim_core::strength::sf_min(grid, &rec, &mask)
         };
         let sf_band = if sf_stable > 0.0 { ((sf_stable - crit) / sf_stable).max(0.0) } else { 0.0 };

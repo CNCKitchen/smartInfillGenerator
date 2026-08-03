@@ -193,6 +193,9 @@ self.onmessage = async (ev: MessageEvent<EngineWorkerRequest>) => {
       case "setMaterialStress":
         requireModel().set_material_stress(msg.on);
         break;
+      case "setSurfaceRecovery":
+        requireModel().set_surface_recovery(msg.on);
+        break;
       case "setCancelBuffer":
         cancelArr = new Int32Array(msg.buf);
         setCancelFlagFn?.(cancelArr);

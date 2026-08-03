@@ -424,6 +424,8 @@ function Legend() {
   const smoothStress = useStore((s) => s.smoothStress);
   const setSmoothStress = useStore((s) => s.setSmoothStress);
   const materialStress = useStore((s) => s.materialStress);
+  const surfaceRecovery = useStore((s) => s.surfaceRecovery);
+  const setSurfaceRecovery = useStore((s) => s.setSurfaceRecovery);
   const setMaterialStress = useStore((s) => s.setMaterialStress);
   const results = useStore((s) => s.results);
   const activeResultId = useStore((s) => s.activeResultId);
@@ -631,6 +633,19 @@ function Legend() {
               onChange={(e) => setMaterialStress(e.target.checked)}
             />
             <span>material stress (decouple occupancy)</span>
+          </label>
+        )}
+        {isField && !isPeel && (
+          <label
+            className="legendcheck"
+            title="Replace each boundary cell's own reading with a patch fit of the clean interior around it. Removes the staircase from the surface, but the fit is degree-1: it reads a stress CONCENTRATION low, so the picture is the conservative one with this off. The mesh-stability band is measured from the recovered field either way."
+          >
+            <input
+              type="checkbox"
+              checked={surfaceRecovery}
+              onChange={(e) => setSurfaceRecovery(e.target.checked)}
+            />
+            <span>surface recovery (mesh-stable, reads peaks low)</span>
           </label>
         )}
         {isSf && (

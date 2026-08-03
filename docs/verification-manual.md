@@ -78,6 +78,9 @@ cargo run -p filasim-core --release --bin bench            # add --small to skip
 # plus the exact-cut-cell cost benchmark. Also #[ignore]d.
 cargo test -p filasim-core --test surfstress -- --ignored --nocapture
 
+# Tier 7, as-printed surface read-back (case 7.14). Assertion-backed, runs in CI.
+cargo test --release -p filasim-core --test printed_surface -- --nocapture
+
 # STEP tessellation regularity harness (needs the `step` feature).
 cargo run -p filasim-core --features step --bin stepbench -- "model.step" "model.stl"
 ```
@@ -341,10 +344,33 @@ afterwards, on the same case with the same solves, and reopens it.
 
 | h | cells/radius | mean (today) | cut-decoupled (F1) | **cut+surf-rec (F1+F3)** |
 |---|---|---|---|---|
-| 1.0   | 5  | 2.501 (−16.6%) | 2.501 (−16.6%) | 2.062 (−31.3%) |
-| 0.5   | 10 | 2.773 (−7.6%)  | 2.773 (−7.6%)  | 2.592 (−13.6%) |
-| 0.25  | 20 | 2.976 (−0.8%)  | 2.976 (−0.8%)  | 2.904 (**−3.2%**) |
-| 0.125 | 40 | 3.138 (**+4.6%**) | 3.138 (+4.6%) | 3.063 (**+2.1%**) |
+| 1.0   | 5  | 2.501 (−16.6%) | 2.501 (−16.6%) | 2.177 (−27.4%) |
+| 0.5   | 10 | 2.773 (−7.6%)  | 2.773 (−7.6%)  | 2.716 (−9.5%) |
+| 0.25  | 20 | 2.976 (−0.8%)  | 2.976 (−0.8%)  | 3.002 (**+0.1%**) |
+| 0.125 | 40 | 3.138 (**+4.6%**) | 3.138 (+4.6%) | 3.124 (**+4.1%**) |
+
+The whole recovered column was re-measured 2026-08-03 after the fit changed
+(surface-point evaluation + the inverse-variance blend, case 7.14): −31.3 →
+−27.4 %, −13.6 → −9.5 %, −3.2 → **+0.1 %**, +2.1 → +4.1 %. The F1 and raw
+columns are unaffected — recovery is a post-process.
+
+**Read that third row.** Once the mesh resolves the feature — 20 cells per
+radius — the recovered peak is exact to a tenth of a percent, better than the
+raw reading's −0.8 %. The recovery is a good NUMBER where the mesh supports it.
+What it is not is a good PICTURE on the meshes parts are actually solved at
+(5–10 cells per radius, and a 3-cell skin on a printed part), which is why case
+7.14 (b) took it off the surface and left it reporting alongside the band.
+
+**And the fourth row is the older finding, intact.** At 40 cells per radius both
+read-backs overshoot (+4.6 % raw, +4.1 % recovered) and the upper tail keeps
+climbing (raw `ratio_max` 1.033 → 1.075 across the last refinement) — the
+staircase-corner mechanism §6b describes, which refinement feeds rather than
+starves. The improved fit narrows the overshoot only slightly; what it does
+clearly improve is the free-surface traction residual, whose MAX now falls with
+`h` under recovery (16.2 → 13.7 → 9.0 → **6.2 %**) while the raw read-back's
+stays flat (12.1 → 9.2 → 11.5 → 11.1 %). Equilibrium says the recovered field is
+the better-behaved one; the peak says the mesh still is not resolving the corner.
+Both remain true at once, and the band between them is the honest report.
 
 Under the production read-back the distribution splits. The **median** surface
 point converges — `σ₁/Kirsch` reaches 1.00 by 20 cells per radius and stays —
@@ -366,8 +392,15 @@ reference-free diagnostic that indicted the production path reverses under it:
 |---|---|---|
 | Richardson limit, successive `h` triples | 3.588 → **3.758** (runs away) | 3.354 → **3.225** (settles) |
 | observed order `p` | 0.42 → **0.33** (degrading) | 0.76 → **0.98** (≈ first order) |
-| traction resid MAX, h = 1 → 0.125 | 12.1 → 9.2 → 11.5 → **11.1%** (flat) | 17.1 → 13.5 → 6.8 → **6.5%** (falling) |
-| `σ₁/Kirsch` max (upper tail) | 1.119 → 1.022 → 1.033 → **1.075** (rising) | 1.079 → 1.037 → 1.025 → **1.047** (flat) |
+| traction resid MAX, h = 1 → 0.125 | 12.1 → 9.2 → 11.5 → **11.1%** (flat) | 16.2 → 13.7 → 9.0 → **6.2%** (falling) |
+| `σ₁/Kirsch` max (upper tail) | 1.119 → 1.022 → 1.033 → **1.075** (rising) | 1.067 → 1.034 → 1.036 → **1.061** (flat-ish) |
+
+The recovered column was re-measured 2026-08-03 with the current fit (it read
+17.1 → 13.5 → 6.8 → 6.5 % and 1.079 → 1.037 → 1.025 → 1.047 before). The
+conclusions are unchanged: the residual falls under recovery and does not under
+the raw read-back. The upper tail is the one entry to read carefully — the
+recovered tail now ticks up at the finest mesh too, so "flat" is the honest word
+for it, not "converged".
 
 Consequences, restated against the new evidence:
 
@@ -500,6 +533,101 @@ confirming F1 is a no-op away from cut cells.
 This makes F1 the fix that matters most for ordinary parts. A doubled stress in a
 **uniform far field** on a plain bar is a wrong number in the safe-looking part
 of a model, with no notch present to warn anyone it is there.
+
+### Case 7.14 — the AS-PRINTED surface, and what F3 does to a concentration
+
+`tests/printed_surface.rs`, plus a wasm-level A/B on the shipping hook sample
+(`hook5 v3.stl`, 35 k display triangles, h = 0.30, wall 0.9 mm = 3 skin layers,
+15 % infill, the sample's own load path: the strap wall supported, 250 N pulling
+at the small hook's eye). Reported 2026-08-03 as "the surface is patchy and the
+hottest place reads as a local minimum", against a build from before the
+surface-stress branch.
+
+Every other Tier-7 case is a homogeneous solid. This one is not, and the two
+defects it exposed are different in kind.
+
+**(a) The patch fit averaged across the skin/infill step.** The skin sits at full
+stiffness around a core at `rel(ρ)` — a factor of 17 at 15 % gyroid — and the
+"clean cell" predicate was purely GEOMETRIC, so a degree-1 fit straddled a real
+material discontinuity and extrapolated the STEP. Mean relative spread of the
+painted value within each display triangle:
+
+| infill | raw read-back | recovered, material-blind | recovered, gated |
+|---|---|---|---|
+| 100 % (no step) | 0.179 | 0.141 | 0.134 |
+| 60 % | 0.184 | 0.166 | 0.128 |
+| 30 % | 0.213 | 0.231 | 0.170 |
+| 15 % | 0.262 | **0.349** | 0.230 |
+
+The tell is the first row: with no material step the recovery helped, exactly as
+on a solid part, and the damage grew monotonically with the size of the step. At
+15 % the material-blind recovered peak sat 51 % ABOVE the raw bound, and a
+recovery that lands above its own conservative bound is not a recovery. Fixed by
+restricting the patch to cells within `MATERIAL_STEP` (1.25×) of the boundary
+cell's own stiffness share — a no-op on any homogeneous field, so no solid
+result moves — and by making the fit refuse to extrapolate a direction the patch
+does not span (`FIT_RANK_TOL`, the centroid-frame rank-truncated fit), since
+gating to a 3-cell skin leaves a one-layer patch on a flat face, and a NEARLY
+singular patch is worse than a singular one: it inverts, and returns a slope set
+by rounding noise.
+
+**(b) The fit reads a stress CONCENTRATION low — which is why it must not paint
+by default.** With (a) fixed the surface was smooth, and still wrong in the way
+that matters. On the bore of the small hook, where the part is actually
+critical:
+
+| read-back | bore peak | whole-part max | bore mottling (dev from a 1.5 mm local mean) |
+|---|---|---|---|
+| raw (pre-branch build, e7485ec) | 53.3 MPa | 58.1 | 7.6 % (p95 15.0 %) |
+| raw (today) | 52.6 | 57.7 | 7.7 % (p95 15.5 %) |
+| **surface-recovered** | **38.4** | 45.3 | 8.6 % (p95 18.5 %) |
+
+A degree-1 fit cannot see curvature. At a concentration it extrapolates from
+cells two deep, where the field has already decayed, and lands ~28 % low — so
+the hottest band on the part came out flattened toward its surroundings, with
+the residual patch-to-patch scatter now visible on top of it instead of being
+swamped by a strong gradient. That is exactly the reported "the peak is almost a
+local minimum". It is the same downward bias the Kirsch table records, amplified
+by a printed part's thin clean interior.
+
+**Consequences.** The painted field is now the RAW read-back
+(`surface_recovery` defaults off; the viewer exposes it as a toggle). The
+recovered value keeps its jobs as a NUMBER — `field_uncertainty`'s `peak`
+against the raw `bound`, `sfStable`, and the refinement card's band — where it
+is always computed both ways regardless of what is on screen, and where the
+band's width is the honest statement of the disagreement. This costs the
+displayed peak its mesh-stability (§6b's original finding stands: the raw peak
+scatters with `h`), and buys back a picture whose hottest place is its hottest
+place. The band is what says which one to trust.
+
+**The fit itself got better on the way.** It is now evaluated at the SURFACE —
+`(occ − ½)` cells along the cut normal — rather than at the cell centre, which
+on a curved wall swings by a whole cell as the staircase steps around it, and is
+inboard of the surface exactly where the gradient is steepest; and where the fit
+is poorly determined it blends back toward the cell's own reading
+(inverse-variance, `RAW_NOISE`) instead of collapsing to the interior mean.
+Measured on case 7.2, recovered Kt(σ₁) at φ = 0:
+
+| h | cells/radius | before | after | raw reading |
+|---|---|---|---|---|
+| 1.0 | 5 | 2.060 (−31.3 %) | **2.177 (−27.4 %)** | 2.501 (−16.6 %) |
+| 0.5 | 10 | 2.590 (−13.7 %) | **2.716 (−9.5 %)** | 2.773 (−7.6 %) |
+| 0.25 | 20 | 2.904 (−3.2 %) | **3.002 (+0.1 %)** | 2.976 (−0.8 %) |
+| 0.125 | 40 | 3.063 (+2.1 %) | 3.124 (+4.1 %) | 3.138 (+4.6 %) |
+
+Still biased low on a coarse mesh, as F3 always was — but the gap to the raw
+reading narrowed from 6.1 points to 1.9 at 10 cells per radius, and at 20 the
+recovered peak is exact and beats the raw one. Every band the recovered field
+feeds tightens with it. (At 40 both overshoot together; see the refinement table
+above — that is the mesh, not the read-back.)
+
+**What is NOT fixed, and is not a regression.** The bore carries ~7.7 % mottling
+in the raw read-back too, at both builds — faint bars running through-thickness,
+one per staircase step of the voxelized cylinder. That is the meshing artifact
+underneath all of this, present before the surface-stress work and untouched by
+it. Removing it needs the read-back to know where the surface actually is within
+each cut cell (a quadratic/SPR recovery evaluated at the sample point, `spr.rs`
+Tier-7 column), not a different default.
 
 ---
 

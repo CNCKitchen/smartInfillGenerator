@@ -1962,7 +1962,7 @@ at a time, session-only, and it changes nothing outside its own card.
 | 8 | Driver | Interpolated global displacement on the **artificial cut faces only**: penalty springs `k = SPRING_FACTOR · e0 · h_sub` (300.0, mirroring `attach.rs`) plus equivalent forces `k·u_d`. Trilinear interpolation **skips inactive nodes and renormalises by accumulated weight** (copy the weighting from `SurfaceStress::sigma` in `tests/surfstress.rs`). A box-face node is *artificial* iff material continues outside the box there in the global grid; faces coinciding with the part's own free surface stay free. Constraining a real free surface silently changes the geometry — this is the pitfall that already bit twice. |
 | 9 | BCs inside the box | **Re-applied natively, never replaced by displacement data.** Surface force/pressure/moment are scaled by the **in-box share of the attached area** (applying the full N to a partial surface would silently double the load); fixed/slider/spring/displacement supports are re-attached at the sub `h`; cylindrical supports re-attach with the stored fit axis; body loads (accel, self-weight) come from the sub grid's own `build_vfrac`. **Boxes touching a rigid mount or a remote-mass coupling surface are refused** with a message — both are genuinely global objects (`rigid.rs` condenses a 6-DOF master over the whole grid) and both are rare. |
 | 10 | Load step | **The live step only.** With the envelope pseudo-step selected the menu item is disabled — "pick a load step to refine" — with a one-click switch to the step that is worst at that point. No cost multiplier, no silently-picked step 0. |
-| 11 | Read-back | Identical to the shipping path: `cell_field_cut(Some(cut))` → `recover_surface` → `recover_nodal`. Both raw and recovered are computed (recovery is a post-process, so it is free); the **headline follows whichever convention the global result is currently displaying** so the delta is like-for-like. `surface_band` + `MeshQuality` are always shown, and when quality is not `resolved` the card leads with `bound`, not `peak` — F3 only ever biases downward, which is the unconservative direction. |
+| 11 | Read-back | Identical to the shipping path: `cell_field_cut(Some(cut))` → `recover_surface_material` → `recover_nodal`. Both raw and recovered are ALWAYS computed (recovery is a post-process, so it is free) — the band is the gap between the two conventions and cannot be read off whichever one is on screen. The **headline follows whichever convention the global result is currently displaying**, which since 2026-08-03 is the RAW read-back by default (V&V case 7.14), so the delta is like-for-like. `surface_band` + `MeshQuality` are always shown, and when quality is not `resolved` the card leads with `bound`, not `peak` — F3 only ever biases downward, which is the unconservative direction. |
 | 12 | Scoring | **Amended 2026-08-03**: the excluded cells are also **greyed in the picture** (NaN → mask row, the idiom §20 dec. 7 already uses). Colouring them put values on screen above anything the card is willing to report, so the image and the number described different cell sets — the invariant `max(drawn) ≤ reported` is now pinned by the smoke test. The reported peak may only come from the box's **interior core**: a 2-cell shell at every driven face is excluded (penalty-spring artifacts), and the §17/§20 BC-singularity exclusion (§20 dec. 5) applies to any re-applied support — a re-attached fixed support concentrates *harder* at h/4, so without this the refinement would reliably "find" its own singularity. Excluded count is reported, as the settings sweep already does. If the scored peak lands within ~3 cells of a driven face the card says "peak near a box face — enlarge or re-place". |
 | 13 | Reported quantities | **σ₁, von Mises and SF**, each with its uncertainty band. **`\|u\|` is not a result** — the box's displacement field is imposed by the driver, so its peak is the global's, interpolated. It appears instead as a **driver-agreement check**: `max \|u_sub − u_global\|` over the driven nodes as a % of local `\|u\|`. Green means the interpolation and penalty stiffness landed; red means one of them is wrong. |
 | 14 | Cut-face agreement | A second diagnostic compares the submodel's stress in a one-cell shell just inside each driven face against the interpolated global stress there. On failure the card **leads with the fix** — "Box too small — the driven faces disagree with the global by 18 %. Enlarge the box." — and the refined value is still shown, greyed and marked provisional. Same posture as the strength-goal infeasibility banner. This diagnostic is also the only guard on the plan doc's §8 untested case (a box cut through a region with its own gradients). |
@@ -2052,6 +2052,19 @@ exits on the first, so reaching the §27 block requires bypassing them. They loo
 like one family: zero-allowable cells in the SF field, and surface recovery
 applied per-field, since the read-back-fixes merge.
 
+**Resolved 2026-08-03 — all three; `smoke-wasm.mjs` passes 441/441.** The two SF
+ones were not zero-allowable cells at all: the surface fit carried 168 of 88 428
+vertices a float hair PAST `SF_CAP` (10.000116), and the assertion reads
+`v <= 10`. A safety factor is now clamped back into its own documented range
+after the recovery (`cell_values_opt`). `signed von Mises has the von Mises
+magnitude` had the diagnosis above exactly right — recovery is applied per SCALAR
+field, so `vm` was extrapolated as a magnitude and `svm` as a signed field, and
+they parted company wherever the sign flips. It passes now because the painted
+field no longer takes the recovery at all (V&V case 7.14): `surface_recovery`
+defaults OFF, since a degree-1 fit reads a stress concentration ~28 % low on a
+printed part. Should the recovery ever paint again, `svm` must be derived as
+recovered `vm` × the sign of the un-recovered field.
+
 ### 27.4 Build order
 
 **One milestone, shipped complete** (2026-08-02). Core (`voxelize_in_box`,
@@ -2066,6 +2079,12 @@ legend range and the deformation, the card docks and drags instead of covering
 the box, and `refine_surface` draws the refinement on the part's own surface
 (`refineOverlay` replaces `refineHull` on the worker protocol, carrying
 positions + values + displacements for either surface).
+
+A box **opens on Cells** (the refined sub-grid's own hull), not on the part
+surface — that is the mesh the reported number was read off, and it shows the
+refinement plainly, where the clipped part surface carries the same staircase
+the refinement exists to see past. The choice is sticky for the session once the
+user picks the other one.
 
 ### 27.5 Non-goals
 

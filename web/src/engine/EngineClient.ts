@@ -231,6 +231,10 @@ export class EngineClient {
    *  stress at finite-cell cut cells instead of the occupancy-scaled value —
    *  removes the curved-skin staircase stripes. Pure post-processing; the
    *  solution and the safety factor are untouched. */
+  setSurfaceRecovery(on: boolean): Promise<void> {
+    return this.call({ op: "setSurfaceRecovery", on });
+  }
+
   setMaterialStress(on: boolean): Promise<void> {
     return this.call({ op: "setMaterialStress", on });
   }
