@@ -15,11 +15,13 @@ import {
   REFINE_HALF_MAX,
   REFINE_HALF_MIN,
   REFINE_TIERS,
+  refineHeadline,
   refineHeadlineKind,
+  surfaceRefineBlockedReason,
   useStore,
   type RefineTier,
 } from "../store";
-import type { RefineField } from "../engine/EngineProtocol";
+import type { RefineField, RefineMode, RefineShellField } from "../engine/EngineProtocol";
 import { format } from "../units";
 
 /** Card width; the position is clamped so it never leaves the viewport. */
@@ -46,18 +48,94 @@ function stress(v: number): string {
   return format(v, "stress");
 }
 
+function quantity(kind: string, v: number): string {
+  return kind === "sf" ? `${v.toFixed(2)}×` : stress(v);
+}
+
 function value(f: RefineField): string {
-  return f.kind === "sf" ? `${f.value.toFixed(2)}×` : stress(f.value);
+  return quantity(f.kind, f.value);
 }
 
-function globalValue(f: RefineField): string {
+function globalValue(f: { kind: string; global: number }): string {
   if (!Number.isFinite(f.global)) return "—";
-  return f.kind === "sf" ? `${f.global.toFixed(2)}×` : stress(f.global);
+  return quantity(f.kind, f.global);
 }
 
-function delta(f: RefineField): string {
+function delta(f: { deltaPct: number }): string {
   if (!Number.isFinite(f.deltaPct)) return "";
   return `${f.deltaPct >= 0 ? "+" : ""}${f.deltaPct.toFixed(1)} %`;
+}
+
+/** §27.6 — the three methods, their labels and what each actually does. The
+ *  descriptions are the tooltips, and they are written to be read: a picker that
+ *  offers "surface" without saying it is a different convention invites the
+ *  reader to assume it is simply the better number. */
+const MODES: { id: RefineMode; label: string; title: string }[] = [
+  {
+    id: "voxel",
+    label: "Voxel",
+    title:
+      "Re-voxelize the box at h/N and re-solve it. The validated path: it adds real resolution where the print-size cells have none.",
+  },
+  {
+    id: "surface",
+    label: "Surface",
+    title:
+      "No solve. Reads the existing displacement field on the part's own CAD triangles, with the traction-free condition imposed exactly on the outer surface. Instant, and it removes the staircase — but it cannot resolve a feature the analysis mesh missed.",
+  },
+  {
+    id: "both",
+    label: "Both",
+    title:
+      "Re-solve the box, then read the surface off its field — resolution and true surface together.",
+  },
+];
+
+/** The headline for a SURFACE reading (§27.6).
+ *
+ *  Three things have to be on screen next to the number, because all three are
+ *  ways a reader would otherwise over-trust it:
+ *
+ *  - it is measured on the part's own CAD surface with σ·n = 0 imposed, in
+ *    SOLID material — so on an as-printed result it reads higher than the cell
+ *    field by roughly the wall/homogenized stiffness ratio, and the two are not
+ *    interchangeable;
+ *  - in `surface` mode nothing was re-solved, so a feature the analysis mesh
+ *    cannot see is still invisible;
+ *  - the value is an extreme over thousands of elements, so the robust
+ *    percentile is shown beside it whenever the two differ materially. */
+function shellReading(f: RefineShellField, mode: RefineMode) {
+  const spread =
+    Number.isFinite(f.robust) && Math.abs(f.value) > 1e-12
+      ? Math.abs((f.value - f.robust) / f.value)
+      : 0;
+  return (
+    <div className="refinemain">
+      <div className="refinequant">{label(f.kind)} · on the part surface</div>
+      <div className="refinevalue">
+        {quantity(f.kind, f.value)}
+        {spread > 0.05 && (
+          <span className="refinerange"> ← {quantity(f.kind, f.robust)}</span>
+        )}
+      </div>
+      <div className="refinevs">
+        cells read {globalValue({ kind: f.kind, global: f.global })} · <b>{delta(f)}</b>
+      </div>
+      {spread > 0.05 && (
+        <div className="refinequote">
+          peak → 99.9th percentile: the headline rests on a handful of elements. Quote the
+          percentile unless the peak element is the one you mean.
+        </div>
+      )}
+      <div className="refinequote">
+        {mode === "surface"
+          ? "Read off the GLOBAL solution — the staircase is gone, but a feature the analysis mesh cannot resolve still is not resolved."
+          : "Read off the refined box — resolution and true surface together."}{" "}
+        Solid wall material, traction-free surface: on an as-printed result this reads above the
+        cell field by design.
+      </div>
+    </div>
+  );
 }
 
 /** The right-click menu. Its only job is to be a confirmation step: taking the
@@ -109,10 +187,12 @@ export function RefineCard() {
       resultField: s.resultField,
       setRefineBox: s.setRefineBox,
       setRefineTier: s.setRefineTier,
+      setRefineMode: s.setRefineMode,
       setRefineSurface: s.setRefineSurface,
       setRefineCardPos: s.setRefineCardPos,
       runRefine: s.runRefine,
       closeRefine: s.closeRefine,
+      surfaceBlocked: surfaceRefineBlockedReason(s),
     }))
   );
   const r = s.refine;
@@ -146,7 +226,10 @@ export function RefineCard() {
   const head = refineHeadlineKind(s.resultField);
   const res = r.result;
   const f = res?.fields.find((x) => x.kind === head) ?? null;
-  const over = r.plan?.overCap ?? false;
+  const shell = res?.shell ?? null;
+  const shellField = shell?.fields.find((x) => x.kind === head) ?? null;
+  // A surface reading voxelizes nothing, so the cell cap does not apply to it.
+  const over = (r.plan?.overCap ?? false) && r.mode !== "surface";
   const left = Math.max(PAD, Math.min(r.card?.x ?? dockLeft(), window.innerWidth - W - PAD));
   // Undragged, the card is anchored by its BOTTOM edge: it grows upward as the
   // result fills it in, instead of running off the screen the way a top anchor
@@ -186,6 +269,27 @@ export function RefineCard() {
         </button>
       </div>
 
+      {/* ---- how it is read (§27.6) ---- */}
+      <div className="refinerow">
+        <label>Method</label>
+        <div className="refinetiers">
+          {MODES.map((m) => (
+            <button
+              key={m.id}
+              className={m.id === r.mode ? "on" : ""}
+              disabled={r.busy || (m.id !== "voxel" && s.surfaceBlocked !== null)}
+              title={
+                m.id !== "voxel" && s.surfaceBlocked !== null ? s.surfaceBlocked : m.title
+              }
+              onClick={() => void s.setRefineMode(m.id)}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {s.surfaceBlocked !== null && <div className="refinefoot">{s.surfaceBlocked}</div>}
+
       {/* ---- the box ---- */}
       <div className="refinerow">
         <label htmlFor="refine-half">Box ±</label>
@@ -200,32 +304,44 @@ export function RefineCard() {
         />
         <b>{r.halfCells} cells</b>
       </div>
-      <div className="refinerow">
-        <label>Refine to</label>
-        <div className="refinetiers">
-          {REFINE_TIERS.map((t) => (
-            <button
-              key={t}
-              className={t === r.tier ? "on" : ""}
-              disabled={r.busy}
-              onClick={() => void s.setRefineTier(t as RefineTier)}
-            >
-              h/{t}
-            </button>
-          ))}
+      {/* Nothing is voxelized in the surface mode, so the tier and the cell
+          estimate would be describing a grid that is never built. */}
+      {r.mode !== "surface" && (
+        <>
+          <div className="refinerow">
+            <label>Refine to</label>
+            <div className="refinetiers">
+              {REFINE_TIERS.map((t) => (
+                <button
+                  key={t}
+                  className={t === r.tier ? "on" : ""}
+                  disabled={r.busy}
+                  onClick={() => void s.setRefineTier(t as RefineTier)}
+                >
+                  h/{t}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="refineest">
+            {r.plan
+              ? `${r.plan.cells.toLocaleString()} cells at ${r.plan.h.toFixed(3)} mm`
+              : "sizing…"}
+            {over && (
+              <span className="refinebad">
+                {" "}
+                — over the {(REFINE_CELL_CAP / 1e6).toFixed(0)} M limit. Drop a tier or shrink the
+                box.
+              </span>
+            )}
+          </div>
+        </>
+      )}
+      {r.mode === "surface" && (
+        <div className="refineest">
+          reads the current solution on the part's own triangles — no solve
         </div>
-      </div>
-      <div className="refineest">
-        {r.plan
-          ? `${r.plan.cells.toLocaleString()} cells at ${r.plan.h.toFixed(3)} mm`
-          : "sizing…"}
-        {over && (
-          <span className="refinebad">
-            {" "}
-            — over the {(REFINE_CELL_CAP / 1e6).toFixed(0)} M limit. Drop a tier or shrink the box.
-          </span>
-        )}
-      </div>
+      )}
 
       {!res && (
         <button
@@ -233,18 +349,18 @@ export function RefineCard() {
           disabled={r.busy || over || !r.plan}
           onClick={() => void s.runRefine()}
         >
-          {r.busy ? "Refining…" : "Refine here"}
+          {r.busy ? (r.mode === "surface" ? "Reading…" : "Refining…") : "Refine here"}
         </button>
       )}
 
       {r.error && <div className="refinebad">{r.error}</div>}
 
       {/* ---- the reading ---- */}
-      {res && f && (
+      {res && (f || shellField) && (
         <>
           {/* §27 dec. 14: a box whose driven faces disagree with the global
               leads with the fix, and its number is greyed as provisional. */}
-          {!res.diag.faceOk && (
+          {res.diag && !res.diag.faceOk && (
             <div className="refinewarn">
               <b>Box too small.</b> The driven faces disagree with the global by{" "}
               {(100 * res.diag.faceStress).toFixed(0)} %. Enlarge the box.
@@ -253,26 +369,30 @@ export function RefineCard() {
           {/* Which surface carries the colours. The part surface reads like the
               rest of the app; the sub-grid hull shows the mesh the number came
               from. Deliberately NOT labelled "STL / Voxels" — that is the
-              viewport chip, which switches the whole PART's surface. */}
-          <div className="refinerow">
-            <label>Draw on</label>
-            <div className="refinetiers">
-              <button
-                className={r.surface === "stl" ? "on" : ""}
-                onClick={() => void s.setRefineSurface("stl")}
-                title="The part's own surface, clipped to the box"
-              >
-                Part
-              </button>
-              <button
-                className={r.surface === "voxel" ? "on" : ""}
-                onClick={() => void s.setRefineSurface("voxel")}
-                title="The refined sub-grid's own cells — the mesh the number was read off"
-              >
-                Cells
-              </button>
+              viewport chip, which switches the whole PART's surface.
+              Absent in the surface modes: the reading IS the part surface, and
+              the sub-grid hull would carry the other convention's numbers. */}
+          {r.mode === "voxel" && (
+            <div className="refinerow">
+              <label>Draw on</label>
+              <div className="refinetiers">
+                <button
+                  className={r.surface === "stl" ? "on" : ""}
+                  onClick={() => void s.setRefineSurface("stl")}
+                  title="The part's own surface, clipped to the box"
+                >
+                  Part
+                </button>
+                <button
+                  className={r.surface === "voxel" ? "on" : ""}
+                  onClick={() => void s.setRefineSurface("voxel")}
+                  title="The refined sub-grid's own cells — the mesh the number was read off"
+                >
+                  Cells
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* ONE reading, not a pile of numbers. §27 dec. 11: the estimate and
               the conservative bound are the SAME peak read with and without
@@ -280,33 +400,58 @@ export function RefineCard() {
               and when the mesh does not fully resolve the feature the card says
               outright which end to quote. F3 only ever biases downward, which
               is the unconservative direction. */}
-          {(() => {
-            const banded = f.bound != null && f.quality && f.quality !== "resolved";
-            return (
-              <div className={`refinemain${res.diag.faceOk ? "" : " provisional"}`}>
-                <div className="refinequant">{label(f.kind)}</div>
-                <div className="refinevalue">
-                  {value(f)}
-                  {banded && <span className="refinerange"> → {stress(f.bound!)}</span>}
-                </div>
-                <div className="refinevs">
-                  global read {globalValue(f)} · <b>{delta(f)}</b>
-                </div>
-                {banded ? (
-                  <div className="refinequote">
-                    estimate → bound (±{(100 * f.band!).toFixed(1)} %, {f.quality}) — the feature
-                    is not fully resolved even here: <b>quote the bound</b>
-                  </div>
-                ) : (
-                  f.band != null && (
-                    <div className="refinequote">
-                      ±{(100 * f.band).toFixed(1)} % discretization · {f.quality}
+          {shellField
+            ? shellReading(shellField, res.mode)
+            : (() => {
+                const banded = f!.bound != null && f!.quality && f!.quality !== "resolved";
+                const ok = res.diag?.faceOk ?? true;
+                return (
+                  <div className={`refinemain${ok ? "" : " provisional"}`}>
+                    <div className="refinequant">{label(f!.kind)}</div>
+                    <div className="refinevalue">
+                      {value(f!)}
+                      {banded && <span className="refinerange"> → {stress(f!.bound!)}</span>}
                     </div>
-                  )
+                    <div className="refinevs">
+                      global read {globalValue(f!)} · <b>{delta(f!)}</b>
+                    </div>
+                    {banded ? (
+                      <div className="refinequote">
+                        estimate → bound (±{(100 * f!.band!).toFixed(1)} %, {f!.quality}) — the
+                        feature is not fully resolved even here: <b>quote the bound</b>
+                      </div>
+                    ) : (
+                      f!.band != null && (
+                        <div className="refinequote">
+                          ±{(100 * f!.band).toFixed(1)} % discretization · {f!.quality}
+                        </div>
+                      )
+                    )}
+                  </div>
+                );
+              })()}
+
+          {/* In "Both", the voxel cell reading is still computed — it is what
+              the box was solved for. Show it UNDER the surface headline rather
+              than beside it: two conventions with equal billing is how a reader
+              ends up quoting whichever is larger. */}
+          {shellField && f && (
+            <div className="refinerow small">
+              <label>Same box, cells</label>
+              <b>
+                {value(f)}
+                {Number.isFinite(shellField.value) && Math.abs(shellField.value) > 1e-12 && (
+                  <>
+                    {" · "}
+                    {delta({
+                      deltaPct: ((f.value - shellField.value) / Math.abs(shellField.value)) * 100,
+                    })}{" "}
+                    vs the surface
+                  </>
                 )}
-              </div>
-            );
-          })()}
+              </b>
+            </div>
+          )}
 
           {/* §27 dec. 6: what the correction is made of. */}
           {res.attribution && (
@@ -328,14 +473,16 @@ export function RefineCard() {
           )}
 
           {/* §27 dec. 7: a peak in infill is a continuum value at a scale far
-              below the infill's own period — not the stress in any filament. */}
-          {!f.inWall && (
+              below the infill's own period — not the stress in any filament.
+              Does not apply to a surface reading: that one is wall by
+              assumption, which the shell block states outright. */}
+          {f && !f.inWall && !shellField && (
             <div className="refinewarn">
               The peak sits in <b>infill</b>, not in a wall: a homogenized value at a scale below
               the infill's period. Not a filament stress.
             </div>
           )}
-          {res.diag.peakNearFace && (
+          {res.diag?.peakNearFace && (
             <div className="refinewarn">
               The peak sits near a box face — the concentration may extend outside it. Enlarge or
               re-place the box.
@@ -344,30 +491,67 @@ export function RefineCard() {
 
           {/* ---- diagnostics (§27 dec. 13/14) ---- */}
           <div className="refinediag">
-            <div className="refinerow small">
-              <label>Driver agreement</label>
-              <b className={res.diag.driverSlip < 0.01 ? "ok" : "bad"}>
-                {(100 * res.diag.driverSlip).toFixed(3)} %
-              </b>
-            </div>
-            <div className="refinerow small">
-              <label>Cut-face agreement</label>
-              <b className={res.diag.faceOk ? "ok" : "bad"}>
-                {(100 * res.diag.faceStress).toFixed(1)} %
-              </b>
-            </div>
-            <div className="refinerow small">
-              <label>Scored / greyed</label>
-              <b>
-                {res.diag.scoredCells.toLocaleString()} / {res.diag.excludedCells.toLocaleString()}
-              </b>
-            </div>
-            <div className="refinerow small">
-              <label>Solve</label>
-              <b>
-                {res.solve.iterations} iters{res.solve.converged ? "" : " (capped)"}
-              </b>
-            </div>
+            {res.diag && (
+              <>
+                <div className="refinerow small">
+                  <label>Driver agreement</label>
+                  <b className={res.diag.driverSlip < 0.01 ? "ok" : "bad"}>
+                    {(100 * res.diag.driverSlip).toFixed(3)} %
+                  </b>
+                </div>
+                <div className="refinerow small">
+                  <label>Cut-face agreement</label>
+                  <b className={res.diag.faceOk ? "ok" : "bad"}>
+                    {(100 * res.diag.faceStress).toFixed(1)} %
+                  </b>
+                </div>
+                <div className="refinerow small">
+                  <label>Scored / greyed</label>
+                  <b>
+                    {res.diag.scoredCells.toLocaleString()} /{" "}
+                    {res.diag.excludedCells.toLocaleString()}
+                  </b>
+                </div>
+              </>
+            )}
+            {/* A shell has no residual to quote, so its trustworthiness is the
+                MESH: how many elements reported, and how they sit against the
+                cell size. Elements far under ~0.2 h differentiate inside a
+                single cell; far over ~2 h they average across cells and flatten
+                the very peak the reading is for. */}
+            {shell && (
+              <>
+                <div className="refinerow small">
+                  <label>Surface elements</label>
+                  <b className={shell.trisScored > 20 ? "ok" : "bad"}>
+                    {shell.trisScored.toLocaleString()} of {shell.trisTotal.toLocaleString()}
+                  </b>
+                </div>
+                <div className="refinerow small">
+                  <label>Element / cell size</label>
+                  <b className={shell.edgeHMean > 0.15 && shell.edgeHMean < 2.5 ? "ok" : "bad"}>
+                    {shell.edgeHMean.toFixed(2)} ×
+                  </b>
+                </div>
+                {(shell.skippedSliver > 0 || shell.skippedUnsupported > 0) && (
+                  <div className="refinerow small">
+                    <label>Dropped</label>
+                    <b>
+                      {shell.skippedSliver.toLocaleString()} slivers,{" "}
+                      {shell.skippedUnsupported.toLocaleString()} unsupported
+                    </b>
+                  </div>
+                )}
+              </>
+            )}
+            {res.solve && (
+              <div className="refinerow small">
+                <label>Solve</label>
+                <b>
+                  {res.solve.iterations} iters{res.solve.converged ? "" : " (capped)"}
+                </b>
+              </div>
+            )}
           </div>
           <div className="refinefoot">
             Grey = excluded from the reading (driven faces, supports). Colours show the estimate;

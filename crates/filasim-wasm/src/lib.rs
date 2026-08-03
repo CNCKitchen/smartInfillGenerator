@@ -747,7 +747,60 @@ pub struct Model {
 struct RefineState {
     /// The box, kept so the part surface can be clipped to it (`refine_surface`).
     plan: filasim_core::submodel::BoxPlan,
-    head: filasim_core::submodel::RefineRun,
+    /// The voxel re-solve. `None` in [`RefineMode::Surface`], which does not
+    /// solve anything.
+    head: Option<filasim_core::submodel::RefineRun>,
+    /// The surface-shell reading (§27.6). `None` in [`RefineMode::Voxel`].
+    shell: Option<ShellState>,
+}
+
+/// A finished SURFACE-SHELL reading: the stress computed on the part's own
+/// triangles, in the box.
+struct ShellState {
+    /// Indices into `self.mesh.tris` the shell was computed on — whole
+    /// triangles, never clipped fragments.
+    sel: Vec<u32>,
+    field: filasim_core::surfshell::ShellField,
+    /// Per-element: may the reading come from here (`surfshell::scored_tris`)?
+    scored: Vec<bool>,
+    opts: filasim_core::surfshell::ShellOpts,
+    /// Was it read off the refined sub grid, or off the global one?
+    on_submodel: bool,
+}
+
+/// Which reading a local refinement produces (§27.6 dec. A).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefineMode {
+    /// The shipping path: re-voxelize the box at h/N and re-solve it.
+    Voxel,
+    /// No solve at all — read the EXISTING global displacement field on the
+    /// part's own CAD triangles, traction-free. Instant.
+    Surface,
+    /// Both, composed: re-solve the box, then read ITS field on the triangles.
+    Both,
+}
+
+impl RefineMode {
+    fn parse(s: &str) -> Self {
+        match s {
+            "surface" => Self::Surface,
+            "both" => Self::Both,
+            _ => Self::Voxel,
+        }
+    }
+    fn solves(self) -> bool {
+        !matches!(self, Self::Surface)
+    }
+    fn shells(self) -> bool {
+        !matches!(self, Self::Voxel)
+    }
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Voxel => "voxel",
+            Self::Surface => "surface",
+            Self::Both => "both",
+        }
+    }
 }
 
 /// `local_refine` request. `printed` absent = a solid (CAD-ideal) result.
@@ -766,6 +819,9 @@ struct RefineOpts {
     /// headline and which one the attribution split is computed on.
     #[serde(default)]
     kind: String,
+    /// "voxel" (default) | "surface" | "both" — see [`RefineMode`].
+    #[serde(default)]
+    mode: String,
     printed: Option<PrintedOpts>,
 }
 
@@ -3874,25 +3930,134 @@ impl Model {
                 }),
             }
         });
-        let req = sm::RefineRequest {
-            mesh: &self.mesh,
-            global: grid,
-            u_global: &sol.u,
-            eps_global: self.solution_eps.as_deref(),
-            bcs: &self.bcs,
-            settings: &self.settings,
-            accel: self.accel,
-            density: self.density,
-            printed,
-            center: [o.x, o.y, o.z],
-            half_cells: o.half_cells.max(1) as usize,
-            refine: o.refine.max(1) as usize,
-            cell_cap: o.cell_cap as usize,
+        let mode = RefineMode::parse(&o.mode);
+        let half_cells = o.half_cells.max(1) as usize;
+        let refine = o.refine.max(1) as usize;
+        let center = [o.x, o.y, o.z];
+
+        // The box is decided identically in every mode, so two readings of the
+        // same click cover the same region of space and stay comparable.
+        let plan = sm::plan(grid, center, half_cells, refine).map_err(err)?;
+
+        let (head, inherit) = if mode.solves() {
+            let req = sm::RefineRequest {
+                mesh: &self.mesh,
+                global: grid,
+                u_global: &sol.u,
+                eps_global: self.solution_eps.as_deref(),
+                bcs: &self.bcs,
+                settings: &self.settings,
+                accel: self.accel,
+                density: self.density,
+                printed,
+                center,
+                half_cells,
+                refine,
+                cell_cap: o.cell_cap as usize,
+            };
+            let (_, head, inherit) = sm::refine(&req).map_err(err)?;
+            (Some(head), inherit)
+        } else {
+            (None, None)
         };
-        let (plan, head, inherit) = sm::refine(&req).map_err(err)?;
-        let report = self.refine_report(&plan, &head, inherit.as_ref(), &o.kind)?;
-        self.refine = Some(RefineState { plan, head });
+
+        let shell = mode.shells().then(|| self.build_shell(&plan, head.as_ref())).transpose()?;
+        let report =
+            self.refine_report(mode, &plan, head.as_ref(), inherit.as_ref(), shell.as_ref(), &o.kind)?;
+        self.refine = Some(RefineState { plan, head, shell });
         Ok(report)
+    }
+
+    /// Compute the SURFACE-SHELL reading (§27.6) over the box.
+    ///
+    /// Two deliberate choices, both about which mesh the physics runs on:
+    ///
+    /// * the elements are the WHOLE original triangles that reach into the box,
+    ///   never the clipped fragments — clipping makes slivers whose
+    ///   constant-strain gradient is noise, and `refine_surface` re-attaches
+    ///   each fragment to its parent's reading for the picture;
+    /// * the material is SOLID (`settings.e0`), not the cell's effective
+    ///   modulus, on every result kind. The surface of a printed part is wall,
+    ///   and in-plane the wall shares the tangential strain with the infill
+    ///   under it, so `E_solid · ε` is the stress in the actual extrusion. It
+    ///   therefore reads HIGHER than the cell field on an as-printed result and
+    ///   the two are not interchangeable — the card says so.
+    fn build_shell(
+        &self,
+        plan: &filasim_core::submodel::BoxPlan,
+        head: Option<&filasim_core::submodel::RefineRun>,
+    ) -> Result<ShellState, JsValue> {
+        use filasim_core::surfshell as sh;
+        let (global, _) = self.grid.as_ref().ok_or_else(|| err("no grid"))?;
+        let sol = self.solution.as_ref().ok_or_else(|| err("no solution"))?;
+        // Read off the sub grid when there is one, off the global otherwise.
+        let (grid, u) = match head {
+            Some(h) => (&h.grid, &h.u),
+            None => (global, &sol.u),
+        };
+        // Every original triangle whose bounding box reaches the refinement box.
+        let sel: Vec<u32> = self
+            .mesh
+            .tris
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                (0..3).all(|d| {
+                    let lo = (t[d] as f64).min(t[3 + d] as f64).min(t[6 + d] as f64);
+                    let hi = (t[d] as f64).max(t[3 + d] as f64).max(t[6 + d] as f64);
+                    hi >= plan.lo[d] && lo <= plan.hi[d]
+                })
+            })
+            .map(|(i, _)| i as u32)
+            .collect();
+        if sel.is_empty() {
+            return Err(err(
+                "no part surface inside the refinement box — a surface reading needs the part's \
+                 own skin, so move the box onto the surface or use the voxel mode",
+            ));
+        }
+        let tris: Vec<[f32; 9]> = sel.iter().map(|&i| self.mesh.tris[i as usize]).collect();
+        let opts = sh::ShellOpts::new(
+            self.settings.e0,
+            self.settings.nu,
+            Some(filasim_core::strength::StrengthSpec {
+                measure: filasim_core::strength::SfMeasure::Both,
+                strength: self.strength,
+                strength_z: self.strength_z,
+                shear_z: self.shear_strength_z_eff(),
+            }),
+        );
+        let active = filasim_core::solve::active_nodes(grid);
+        let field = sh::shell_stress(grid, u, &active, &tris, &opts);
+        // §27 dec. 12, on the surface. With no submodel there are no driven
+        // faces to keep away from — the global field is valid right up to the
+        // box wall — but the BC singularity exclusion applies either way: a
+        // support concentrates without bound, and a reading that walks into one
+        // is reporting the mesh, not the part.
+        //
+        // Where that exclusion COMES FROM differs by grid, and it has to. On the
+        // sub grid it is the submodel's own `score`, which already knows which
+        // supports were re-applied inside the box. Re-deriving it would mean
+        // assembling the whole part's BCs against a grid a few millimetres
+        // across, and a support anywhere else on the part maps to no node there
+        // and fails outright.
+        let open = if head.is_some() { plan.open } else { [false; 6] };
+        let excl: Vec<bool> = match head {
+            Some(h) => (0..grid.cell_count())
+                .map(|ci| grid.scale[ci] > 0.0 && !h.score.get(ci).copied().unwrap_or(true))
+                .collect(),
+            None => self.bc_exclusion(grid, &[&self.bcs])?,
+        };
+        let scored = sh::scored_tris(
+            grid,
+            &tris,
+            plan.lo,
+            plan.hi,
+            open,
+            2.0 * grid.h,
+            (!excl.is_empty()).then_some(&excl[..]),
+        );
+        Ok(ShellState { sel, field, scored, opts, on_submodel: head.is_some() })
     }
 
     /// The JSON the card reads. Three quantities (§27 dec. 13) — σ₁, von Mises
@@ -3903,25 +4068,33 @@ impl Model {
     /// appears as `driverSlip` instead.
     fn refine_report(
         &self,
+        mode: RefineMode,
         plan: &filasim_core::submodel::BoxPlan,
-        head: &filasim_core::submodel::RefineRun,
+        head: Option<&filasim_core::submodel::RefineRun>,
         inherit: Option<&filasim_core::submodel::RefineRun>,
+        shell: Option<&ShellState>,
         live_kind: &str,
     ) -> Result<String, JsValue> {
         use filasim_core::submodel as sm;
         let mut fields = Vec::new();
         let mut headline: Option<(f64, f64)> = None; // (refined, global) of the live kind
-        for kind in ["s1", "vm", "sf"] {
-            let f = self.refine_one_field(plan, head, kind)?;
-            if kind == normalize_refine_kind(live_kind) {
-                headline = Some((f.0, f.1));
+        if let Some(head) = head {
+            for kind in ["s1", "vm", "sf"] {
+                let f = self.refine_one_field(plan, head, kind)?;
+                if kind == normalize_refine_kind(live_kind) {
+                    headline = Some((f.0, f.1));
+                }
+                fields.push(f.2);
             }
-            fields.push(f.2);
         }
+        let shell_json = match shell {
+            Some(sh) => self.refine_shell_report(plan, sh)?,
+            None => serde_json::Value::Null,
+        };
         // Attribution (§27 dec. 6): the inherit run isolates resolution, the
         // gap between the two is what resolving the wall did.
-        let attribution = match inherit {
-            Some(inh) => {
+        let attribution = match (head, inherit) {
+            (Some(head), Some(inh)) => {
                 let live = normalize_refine_kind(live_kind);
                 let (rederive, global, _) = self.refine_one_field(plan, head, live)?;
                 let (inherited, _, _) = self.refine_one_field(plan, inh, live)?;
@@ -3946,31 +4119,153 @@ impl Model {
                     "disagree": disagree,
                 })
             }
+            _ => serde_json::Value::Null,
+        };
+        let diag = match head {
+            Some(head) => {
+                let d = &head.diag;
+                serde_json::json!({
+                    "drivenNodes": d.driven_nodes,
+                    "undrivenNodes": d.undriven_nodes,
+                    "driverSlip": d.driver_slip,
+                    "faceStress": d.face_stress,
+                    "faceOk": d.face_ok(),
+                    "excludedCells": d.excluded_cells,
+                    "scoredCells": d.scored_cells,
+                    "peakNearFace":
+                        self.refine_peak_near_face(head, normalize_refine_kind(live_kind))?,
+                })
+            }
             None => serde_json::Value::Null,
         };
-        let d = &head.diag;
         Ok(serde_json::json!({
+            "mode": mode.as_str(),
             "box": {
                 "lo": plan.lo, "hi": plan.hi, "h": plan.h, "cells": plan.cells,
             },
             "fields": fields,
+            "shell": shell_json,
             "headline": headline.map(|(a, b)| serde_json::json!({ "refined": a, "global": b })),
             "attribution": attribution,
-            "diag": {
-                "drivenNodes": d.driven_nodes,
-                "undrivenNodes": d.undriven_nodes,
-                "driverSlip": d.driver_slip,
-                "faceStress": d.face_stress,
-                "faceOk": d.face_ok(),
-                "excludedCells": d.excluded_cells,
-                "scoredCells": d.scored_cells,
-                "peakNearFace": self.refine_peak_near_face(head, normalize_refine_kind(live_kind))?,
-            },
-            "solve": { "iterations": head.iterations, "converged": head.converged },
+            "diag": diag,
+            "solve": head.map(|h| serde_json::json!({
+                "iterations": h.iterations, "converged": h.converged,
+            })),
             "surfaceRecovery": self.surface_recovery,
             "faceDisagreeLimit": sm::FACE_DISAGREE,
         })
         .to_string())
+    }
+
+    /// The `shell` block of the report: the surface reading of each quantity,
+    /// against the CELL reading of the same quantity over the same box, plus the
+    /// mesh-quality numbers that stand in for a solve residual.
+    ///
+    /// A surface shell has no iterations and no driver, so its trustworthiness
+    /// lives entirely in these: how many elements reported, how they sit against
+    /// the cell size, and the traction residual (which must be ~0 — it is zero
+    /// by construction, so a non-zero one means the frame arithmetic is wrong,
+    /// not that the part is loaded oddly).
+    fn refine_shell_report(
+        &self,
+        plan: &filasim_core::submodel::BoxPlan,
+        sh: &ShellState,
+    ) -> Result<serde_json::Value, JsValue> {
+        let q = &sh.field.quality;
+        let scored = sh.scored.iter().filter(|k| **k).count();
+        let mut fields = Vec::new();
+        for kind in ["s1", "vm", "sf"] {
+            let is_sf = kind == "sf";
+            let vals = sh.field.values(kind, &sh.opts);
+            let mut best: Option<f64> = None;
+            let mut sorted: Vec<f64> = Vec::new();
+            for (v, &k) in vals.iter().zip(&sh.scored) {
+                if !k || !v.is_finite() {
+                    continue;
+                }
+                let v = *v as f64;
+                sorted.push(v);
+                best = Some(match best {
+                    Some(b) if (is_sf && b <= v) || (!is_sf && b >= v) => b,
+                    _ => v,
+                });
+            }
+            let Some(value) = best else { continue };
+            // The extreme over thousands of elements is an extreme-value
+            // statistic. Report the 99.9th percentile beside it so a headline
+            // resting on ONE element is visible as one — the surface analogue of
+            // the cell path's recovered-vs-raw band.
+            sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let idx = if is_sf {
+                ((sorted.len() as f64 * 0.001) as usize).min(sorted.len() - 1)
+            } else {
+                ((sorted.len() as f64 * 0.999) as usize).min(sorted.len() - 1)
+            };
+            let robust = sorted[idx];
+            // What the CELLS say about the same quantity over the same box —
+            // the number the rest of the app is showing.
+            let cells = self.refine_cells_in_box(plan, kind, is_sf);
+            fields.push(serde_json::json!({
+                "kind": kind,
+                "value": value,
+                "robust": robust,
+                "global": cells,
+                "deltaPct": if cells.is_finite() && cells.abs() > 1e-12 {
+                    (value - cells) / cells.abs() * 100.0
+                } else {
+                    f64::NAN
+                },
+            }));
+        }
+        Ok(serde_json::json!({
+            "onSubmodel": sh.on_submodel,
+            "fields": fields,
+            "trisTotal": q.tris_total,
+            "trisOk": q.tris_ok,
+            "trisScored": scored,
+            "skippedSliver": q.skipped_sliver,
+            "skippedUnsupported": q.skipped_unsupported,
+            "edgeHMin": q.edge_h_min,
+            "edgeHMean": q.edge_h_mean,
+            "edgeHMax": q.edge_h_max,
+            "tractionResidual": q.traction_residual,
+        }))
+    }
+
+    /// The GLOBAL cell reading of one quantity over the refinement box — the
+    /// baseline every refined number is quoted against.
+    fn refine_cells_in_box(
+        &self,
+        plan: &filasim_core::submodel::BoxPlan,
+        kind: &str,
+        is_sf: bool,
+    ) -> f64 {
+        let Ok(cells) = self.cell_values(kind) else { return f64::NAN };
+        let Some((grid, _)) = self.grid.as_ref() else { return f64::NAN };
+        let mut best: Option<f64> = None;
+        for ci in 0..grid.cell_count() {
+            if grid.scale[ci] <= 0.0 {
+                continue;
+            }
+            let (cx, cy, cz) = (ci % grid.nx, (ci / grid.nx) % grid.ny, ci / (grid.nx * grid.ny));
+            let c = [
+                grid.origin[0] + (cx as f64 + 0.5) * grid.h,
+                grid.origin[1] + (cy as f64 + 0.5) * grid.h,
+                grid.origin[2] + (cz as f64 + 0.5) * grid.h,
+            ];
+            if !(0..3).all(|d| c[d] >= plan.lo[d] && c[d] <= plan.hi[d]) {
+                continue;
+            }
+            let v = cells[ci] as f64;
+            if !v.is_finite() {
+                continue;
+            }
+            best = Some(match best {
+                Some(b) if (is_sf && b <= v) || (!is_sf && b >= v) => b,
+                _ => v,
+            });
+        }
+        best.unwrap_or(f64::NAN)
     }
 
     /// One quantity: the refined extreme over the SCORED cells, its band, its
@@ -4213,7 +4508,10 @@ impl Model {
     /// hanging at the rest pose while the surface around it moves.
     pub fn refine_hull(&self) -> Result<js_sys::Array, JsValue> {
         let st = self.refine.as_ref().ok_or_else(|| err("no local refinement"))?;
-        let g = &st.head.grid;
+        let head = st.head.as_ref().ok_or_else(|| {
+            err("this refinement has no sub grid — a surface reading has no voxel hull to draw")
+        })?;
+        let g = &head.grid;
         let (tris, edges) = g.surface_mesh();
         // Hull vertices and cell-edge endpoints lie exactly ON sub-grid nodes.
         let at_nodes = |points: &[f32]| -> Vec<f32> {
@@ -4225,7 +4523,7 @@ impl Model {
                 let y = (((p[1] as f64 - o[1]) / h).round() as usize).min(my - 1);
                 let z = (((p[2] as f64 - o[2]) / h).round() as usize).min(mz - 1);
                 let n = (z * my + y) * mx + x;
-                out.extend_from_slice(&st.head.u[3 * n..3 * n + 3]);
+                out.extend_from_slice(&head.u[3 * n..3 * n + 3]);
             }
             out
         };
@@ -4252,7 +4550,13 @@ impl Model {
     /// `[positions, values, displacements]`, flat f32, 3 vertices per triangle.
     pub fn refine_surface(&self, kind: &str) -> Result<js_sys::Array, JsValue> {
         let st = self.refine.as_ref().ok_or_else(|| err("no local refinement"))?;
-        let run = &st.head;
+        if let Some(sh) = st.shell.as_ref() {
+            return self.refine_shell_surface(st, sh, kind);
+        }
+        let run = st
+            .head
+            .as_ref()
+            .ok_or_else(|| err("this refinement produced neither a sub grid nor a surface"))?;
         let g = &run.grid;
         let (lo, hi) = (st.plan.lo, st.plan.hi);
         // Half a sub-cell of slack: a surface vertex exactly on the box face
@@ -4301,6 +4605,64 @@ impl Model {
         ))
     }
 
+    /// `refine_surface` for a SURFACE-SHELL reading: the part's own triangles,
+    /// clipped to the box, each fragment carrying its PARENT element's stress.
+    ///
+    /// Flat by construction — one constant-strain element, one value — and
+    /// deliberately not smoothed. The cell path's nodal recovery exists to undo
+    /// a piecewise-constant *cell* field; averaging here would blur across the
+    /// CAD's own feature edges, where the stress really is discontinuous, and
+    /// would put a value on screen that no element ever reported.
+    fn refine_shell_surface(
+        &self,
+        st: &RefineState,
+        sh: &ShellState,
+        kind: &str,
+    ) -> Result<js_sys::Array, JsValue> {
+        let (lo, hi) = (st.plan.lo, st.plan.hi);
+        let eps = 1e-6 * st.plan.h.max(1.0);
+        let src: Vec<[f32; 9]> = sh.sel.iter().map(|&i| self.mesh.tris[i as usize]).collect();
+        let (tris, parent) = clip_tris_to_box_parents(&src, lo, hi, eps);
+        if tris.is_empty() {
+            return Err(err("no part surface inside the refinement box"));
+        }
+        // Elements the reading may not come from are blanked to NaN — mask grey —
+        // so the picture and the number describe the same set (§27 dec. 12).
+        let vals = sh.field.values(normalize_refine_kind(kind), &sh.opts);
+        let mut values = Vec::with_capacity(tris.len() * 3);
+        for &p in &parent {
+            let v = if sh.scored.get(p as usize).copied().unwrap_or(false) {
+                vals[p as usize]
+            } else {
+                f32::NAN
+            };
+            values.extend_from_slice(&[v, v, v]);
+        }
+        // Deflection comes off whichever grid the shell was read from, through
+        // the same weighted interpolation the rest of the overlay uses.
+        let (grid, _) = self.grid.as_ref().ok_or_else(|| err("no grid"))?;
+        let sol = self.solution.as_ref().ok_or_else(|| err("no solution"))?;
+        let (g, u) = match st.head.as_ref() {
+            Some(h) => (&h.grid, &h.u),
+            None => (grid, &sol.u),
+        };
+        let act = filasim_core::solve::active_nodes(g);
+        let mut disp = Vec::with_capacity(tris.len() * 9);
+        for t in &tris {
+            for v in 0..3 {
+                let p = [t[3 * v] as f64, t[3 * v + 1] as f64, t[3 * v + 2] as f64];
+                let d = filasim_core::submodel::sample_u(g, u, &act, p).unwrap_or([0.0; 3]);
+                disp.extend_from_slice(&[d[0] as f32, d[1] as f32, d[2] as f32]);
+            }
+        }
+        let flat: Vec<f32> = tris.iter().flat_map(|t| t.iter().copied()).collect();
+        Ok(js_sys::Array::of3(
+            &js_sys::Float32Array::from(flat.as_slice()),
+            &js_sys::Float32Array::from(values.as_slice()),
+            &js_sys::Float32Array::from(disp.as_slice()),
+        ))
+    }
+
     /// Field on the refined hull: one value per hull vertex (3 per triangle),
     /// same convention as `voxel_result_field` so the box shades like the
     /// global surface it sits in — and, per §27 dec. 15, is coloured on the
@@ -4314,7 +4676,9 @@ impl Model {
     /// above anything the card is willing to report.
     pub fn refine_field(&self, kind: &str) -> Result<Vec<f32>, JsValue> {
         let st = self.refine.as_ref().ok_or_else(|| err("no local refinement"))?;
-        let run = &st.head;
+        let run = st.head.as_ref().ok_or_else(|| {
+            err("this refinement has no sub grid — a surface reading has no voxel hull to draw")
+        })?;
         let cells = self.run_cell_values(run, normalize_refine_kind(kind), self.surface_recovery);
         let g = &run.grid;
         let (tris, _edges, cell_of_tri) = g.surface_mesh_where(&|_| true);
@@ -5872,11 +6236,29 @@ fn fill_nodal_gaps(nodal: &mut [f32], mx: usize, my: usize, mz: usize) {
 /// a point on an original edge, so the clipped surface lies exactly on the CAD
 /// surface — no shrinking, no gaps against the geometry it is drawn over.
 fn clip_tris_to_box(tris: &[[f32; 9]], lo: [f64; 3], hi: [f64; 3], eps: f64) -> Vec<[f32; 9]> {
+    clip_tris_to_box_parents(tris, lo, hi, eps).0
+}
+
+/// [`clip_tris_to_box`] that also reports, per output triangle, which INPUT
+/// triangle it came from.
+///
+/// The surface-shell read-back needs both halves: the stress is computed on the
+/// whole original triangles (clipping a good CAD mesh against a box makes
+/// slivers, and a sliver's constant-strain gradient is noise — `surfshell`
+/// drops them outright), while the picture has to stop at the box face. The
+/// parent map is what lets one triangle's reading paint its own fragments.
+fn clip_tris_to_box_parents(
+    tris: &[[f32; 9]],
+    lo: [f64; 3],
+    hi: [f64; 3],
+    eps: f64,
+) -> (Vec<[f32; 9]>, Vec<u32>) {
     let (lo, hi) = ([lo[0] - eps, lo[1] - eps, lo[2] - eps], [hi[0] + eps, hi[1] + eps, hi[2] + eps]);
     let mut out = Vec::new();
+    let mut parent: Vec<u32> = Vec::new();
     let mut poly: Vec<[f64; 3]> = Vec::with_capacity(16);
     let mut next: Vec<[f64; 3]> = Vec::with_capacity(16);
-    for t in tris {
+    for (ti, t) in tris.iter().enumerate() {
         // Reject on the bounding box first — the overwhelming majority of a
         // part's triangles are nowhere near the box.
         let mut tlo = [f64::MAX; 3];
@@ -5894,6 +6276,7 @@ fn clip_tris_to_box(tris: &[[f32; 9]], lo: [f64; 3], hi: [f64; 3], eps: f64) -> 
         // Wholly inside: keep it verbatim (the common case, and exact).
         if (0..3).all(|d| tlo[d] >= lo[d] && thi[d] <= hi[d]) {
             out.push(*t);
+            parent.push(ti as u32);
             continue;
         }
         poly.clear();
@@ -5936,9 +6319,10 @@ fn clip_tris_to_box(tris: &[[f32; 9]], lo: [f64; 3], hi: [f64; 3], eps: f64) -> 
                 b[0] as f32, b[1] as f32, b[2] as f32,
                 c[0] as f32, c[1] as f32, c[2] as f32,
             ]);
+            parent.push(ti as u32);
         }
     }
-    out
+    (out, parent)
 }
 
 /// Nodal displacement for xyz points that lie ON grid nodes (voxel hull

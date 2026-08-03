@@ -15,6 +15,7 @@ import type {
   CriterionSfResult,
   OrientationSweepResult,
   ReactionForce,
+  RefineMode,
   RefineOverlay,
   RefinePlan,
   RefineResult,
@@ -485,15 +486,17 @@ export class EngineClient {
     });
   }
 
-  /** DESIGN §27 — run the refinement. Long: two solves on a grid that is
-   *  routinely bigger than the global one, so it goes through the same cancel
-   *  buffer as every other solve. */
+  /** DESIGN §27 — run the refinement. In the solving modes this is long: two
+   *  solves on a grid routinely bigger than the global one, so it goes through
+   *  the same cancel buffer as every other solve. `mode: "surface"` (§27.6)
+   *  solves nothing and returns immediately. */
   localRefine(
     at: [number, number, number],
     halfCells: number,
     refine: number,
     cellCap: number,
     kind: string,
+    mode: RefineMode,
     printed: PrintedOptions | null
   ): Promise<RefineResult> {
     return this.call({
@@ -505,6 +508,7 @@ export class EngineClient {
       refine,
       cellCap,
       kind,
+      mode,
       printed,
     });
   }

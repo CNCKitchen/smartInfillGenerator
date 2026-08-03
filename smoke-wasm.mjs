@@ -1757,6 +1757,67 @@ console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project
   let goneSurf = false;
   try { m.refine_surface("s1"); } catch { goneSurf = true; }
   assert(goneSurf, "clear_refine drops the surface overlay too");
+
+  // ---- DESIGN §27.6: the SURFACE-SHELL read-back modes ----
+  //
+  // The physics is validated in `tests/surfshell_validate.rs`. What is checked
+  // here is the contract the browser depends on: `surface` costs no solve and
+  // reports no solve, `both` reports BOTH readings, the shell paints the part
+  // surface, and the drawn ≤ reported invariant survives the new convention.
+  const runMode = (mode, half) => JSON.parse(m.local_refine(JSON.stringify({
+    x: at[0], y: at[1], z: at[2], halfCells: half ?? 6, refine: 4,
+    cellCap: 8_000_000, kind: "s1", mode, printed: null,
+  })));
+
+  const sur = runMode("surface");
+  assert(sur.mode === "surface", "the report echoes the mode it ran");
+  assert(sur.solve === null && sur.diag === null,
+    "a surface reading solves nothing, and says so instead of inventing a residual");
+  assert(sur.fields.length === 0, "…and reports no CELL fields, having built no sub grid");
+  assert(sur.shell && sur.shell.onSubmodel === false,
+    "the shell block is present and knows it read the GLOBAL field");
+  const sh1 = sur.shell.fields.find((f) => f.kind === "s1");
+  assert(sh1 && Number.isFinite(sh1.value) && Number.isFinite(sh1.global),
+    "surface sigma1 reported against the cell reading of the same box");
+  assert(sur.shell.fields.length === 3, "all three quantities come back (s1, vm, sf)");
+  assert(sur.shell.trisScored > 0 && sur.shell.trisScored <= sur.shell.trisOk,
+    `elements are scored, and no more than reported (${sur.shell.trisScored}/${sur.shell.trisOk})`);
+  // Zero BY CONSTRUCTION: the closure imposes it. A non-zero value means the
+  // tangent-frame arithmetic drifted, which no other assertion would catch.
+  assert(sur.shell.tractionResidual < 1e-5,
+    `the surface stress is traction-free (residual ${sur.shell.tractionResidual.toExponential(2)})`);
+  assert(sur.shell.edgeHMean > 0, "the element/cell size ratio is reported");
+  // An over-cap BOX must not block a surface reading — nothing is voxelized.
+  const surBig = runMode("surface", 32);
+  assert(surBig.shell.trisOk > 0, "a surface reading ignores the cell cap (it voxelizes nothing)");
+
+  // The overlay is the part surface carrying the SHELL values, and the hull is
+  // refused — there is no sub grid to draw.
+  const ssurf = m.refine_surface("s1");
+  assert(ssurf[0].length > 0 && ssurf[1].length * 3 === ssurf[0].length,
+    "the shell paints the part surface, one value per vertex");
+  let noHull = false;
+  try { m.refine_hull(); } catch { noHull = true; }
+  assert(noHull, "a surface reading has no voxel hull and refuses rather than faking one");
+
+  const both = runMode("both");
+  assert(both.mode === "both" && both.solve !== null && both.diag !== null,
+    "'both' solves the box and reports the solve");
+  assert(both.shell && both.shell.onSubmodel === true,
+    "…and reads the shell off the SUB grid, not the global one");
+  assert(both.fields.length === 3 && both.shell.fields.length === 3,
+    "'both' reports the cell reading AND the surface reading");
+  assert(both.diag.driverSlip < 5e-3,
+    `the driver still lands in 'both' (slip ${both.diag.driverSlip.toExponential(2)})`);
+  // The invariant that keeps the picture and the number describing one field.
+  const bs1 = both.shell.fields.find((f) => f.kind === "s1");
+  const bsurf = m.refine_surface("s1");
+  const bdrawn = bsurf[1].filter((v) => Number.isFinite(v));
+  assert(bdrawn.length > 0, "the shell overlay has scored elements to draw");
+  assert(bdrawn.reduce((a, b) => Math.max(a, b), -Infinity) <= bs1.value * (1 + 1e-4),
+    "the drawn shell peak sits at or below the reported one");
+
+  m.clear_refine();
   m.free();
 }
 console.log("ok: local refinement (DESIGN §27) through the wasm API");

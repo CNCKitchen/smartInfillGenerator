@@ -15,6 +15,7 @@ import { EngineSession } from "./engine/EngineSession";
 import type {
   CriterionWorst,
   LoadedModelData,
+  RefineMode,
   RefineOverlay,
   RefinePlan,
   RefineResult,
@@ -301,6 +302,8 @@ export interface RefineUi {
   card: { x: number; y: number } | null;
   halfCells: number;
   tier: RefineTier;
+  /** How the stress is read (§27.6). Only offered on a STEP import. */
+  mode: RefineMode;
   /** Which surface the box is drawn on (§27 dec. 15). */
   surface: RefineSurface;
   /** The box, priced without voxelizing anything — updates live with the slider. */
@@ -1316,6 +1319,10 @@ interface AppState {
   /** Redraw the box on the part surface or on the sub grid's voxel hull. Free
    *  — the refinement is already solved, only the overlay is refetched. */
   setRefineSurface(surface: RefineSurface): Promise<void>;
+  /** Pick how the stress is read (§27.6). Drops the current reading — the two
+   *  modes are different conventions, not two views of one number. Ignored
+   *  unless `surfaceRefinable`. */
+  setRefineMode(mode: RefineMode): Promise<void>;
   /** Move the card (header drag). */
   setRefineCardPos(pos: { x: number; y: number }): void;
   /** Voxelize, drive and solve — the expensive part, behind its own button so
@@ -2158,6 +2165,28 @@ export function refinableResult(s: AppState): boolean {
   return /^(s1|s2|s3|vm|svm|sxx|syy|szz|sxy|syz|szx|sf)/.test(s.resultField);
 }
 
+/** May the SURFACE-SHELL modes be offered (§27.6)?
+ *
+ *  Only on a STEP import. The reading is a constant-strain triangle on the
+ *  part's own tessellation, so the tessellation IS the element mesh: a coarse or
+ *  sliver-ridden STL would be differentiated as faithfully as a good one and
+ *  would report the mesher's noise as stress. meshStep tessellates from the
+ *  exact CAD surface with a controlled sag, which is the precondition the mode
+ *  needs and the reason it is gated rather than merely warned about.
+ *
+ *  (`surfshell` still drops slivers and reports the edge-length distribution —
+ *  the gate is the first line of defence, not the only one.) */
+export function surfaceRefinable(s: AppState): boolean {
+  return s.stepInfo !== null;
+}
+
+/** Why the surface modes are unavailable — shown in place of the picker rather
+ *  than leaving a dead control with no explanation. */
+export function surfaceRefineBlockedReason(s: AppState): string | null {
+  if (surfaceRefinable(s)) return null;
+  return "Surface reading needs a STEP import — a mesh file's triangles are the element mesh here, and their quality is unknown.";
+}
+
 /** The print structure the walls-resolved run rebuilds — null for a Solid
  *  result, where both material modes coincide and one solve runs. */
 function refinePrintedOpts(s: AppState): PrintedOptions | null {
@@ -2207,6 +2236,24 @@ async function fetchRefineOverlay(
   return { data, surface: drawn, range: lo <= hi ? [lo, hi] : null };
 }
 
+/** The one number a refinement headlines, whichever mode produced it.
+ *
+ *  A SURFACE reading supersedes the cell reading when both are present: it is
+ *  the one the user asked for by picking the mode, and putting two different
+ *  conventions on screen with equal weight is how a reader ends up quoting
+ *  whichever is larger. The cell reading stays available underneath, labelled. */
+export function refineHeadline(
+  result: RefineResult | null,
+  field: string
+): { value: number; global: number; deltaPct: number; fromShell: boolean } | null {
+  const kind = refineHeadlineKind(field);
+  const sh = result?.shell?.fields.find((x) => x.kind === kind);
+  if (sh) return { value: sh.value, global: sh.global, deltaPct: sh.deltaPct, fromShell: true };
+  const f = result?.fields.find((x) => x.kind === kind);
+  if (f) return { value: f.value, global: f.global, deltaPct: f.deltaPct, fromShell: false };
+  return null;
+}
+
 /** Stretch the drawn range to contain the number the card reports, so "fit to
  *  the box" produces a scale the headline actually sits on. They differ by the
  *  nodal averaging: the card reports a CELL extreme over the scored set, the
@@ -2219,7 +2266,7 @@ function widenToReported(
   result: RefineResult | null,
   field: string
 ): [number, number] | null {
-  const f = result?.fields.find((x) => x.kind === refineHeadlineKind(field));
+  const f = refineHeadline(result, field);
   if (!f || !Number.isFinite(f.value)) return range;
   if (!range) return [f.value, f.value];
   return [Math.min(range[0], f.value), Math.max(range[1], f.value)];
@@ -6178,6 +6225,11 @@ export const useStore = create<AppState>((set, get) => ({
         card: s.refine?.card ?? null,
         halfCells: REFINE_HALF_CELLS,
         tier: 4,
+        // The voxel re-solve stays the default everywhere, including on a STEP
+        // import: it is the validated shipping path, and the surface modes are
+        // a different read-back convention rather than a strictly better one.
+        // Sticky within a session once the user picks another.
+        mode: (surfaceRefinable(s) && s.refine?.mode) || "voxel",
         // Cells, not the part surface: the refined sub-grid's own hull is the
         // mesh the reported number was read off, and it shows the refinement
         // plainly — the part surface has to be clipped to the box and carries
@@ -6217,6 +6269,21 @@ export const useStore = create<AppState>((set, get) => ({
     await priceRefineBox(set, get);
   },
 
+  async setRefineMode(mode) {
+    const s = get();
+    const r = s.refine;
+    if (!r || r.busy || r.mode === mode) return;
+    if (mode !== "voxel" && !surfaceRefinable(s)) return;
+    // A surface reading has no voxel hull to draw on, so the "Draw on" choice
+    // collapses to the part surface. Leaving it on Cells would paint the CELL
+    // field beside a surface number — two conventions, one legend, which is the
+    // exact confusion §27 dec. 15 exists to prevent.
+    const surface: RefineSurface = mode === "voxel" ? r.surface : "stl";
+    set({ refine: { ...r, mode, surface, result: null, range: null, error: null } });
+    sceneEvents.onRefineHull?.(null);
+    await priceRefineBox(set, get);
+  },
+
   async setRefineSurface(surface) {
     const r = get().refine;
     if (!r || r.busy || r.surface === surface) return;
@@ -6248,14 +6315,17 @@ export const useStore = create<AppState>((set, get) => ({
   async runRefine() {
     const s = get();
     const r = s.refine;
-    if (!r || r.busy || r.plan?.overCap) return;
+    if (!r || r.busy || (r.plan?.overCap && r.mode !== "surface")) return;
     const printed = refinePrintedOpts(s);
     set({ refine: { ...r, busy: true, error: null } });
     appendLog(
       set,
       `Local refinement at (${r.at.map((v) => v.toFixed(2)).join(", ")}) — ` +
-        `box ±${r.halfCells} cells at h/${r.tier}, ~${(r.plan?.cells ?? 0).toLocaleString()} cells` +
-        (printed ? " — walls resolved + material inherited (2 solves)" : " — solid (1 solve)")
+        (r.mode === "surface"
+          ? `surface reading on the CAD triangles in a ±${r.halfCells}-cell box (no solve)`
+          : `box ±${r.halfCells} cells at h/${r.tier}, ~${(r.plan?.cells ?? 0).toLocaleString()} cells` +
+            (printed ? " — walls resolved + material inherited (2 solves)" : " — solid (1 solve)") +
+            (r.mode === "both" ? ", then read on the CAD triangles" : ""))
     );
     try {
       const out = await engine.localRefine(
@@ -6264,6 +6334,7 @@ export const useStore = create<AppState>((set, get) => ({
         r.tier,
         REFINE_CELL_CAP,
         r.field,
+        r.mode,
         printed
       );
       // The user may have moved on while it solved.
@@ -6280,14 +6351,23 @@ export const useStore = create<AppState>((set, get) => ({
           range: widenToReported(ov.range, out, r.field),
         },
       });
-      const f = out.fields.find((x) => x.kind === refineHeadlineKind(r.field));
+      const f = refineHeadline(out, r.field);
+      const solveLine = out.solve && out.diag
+        ? `${out.solve.iterations} iterations, driver slip ${(100 * out.diag.driverSlip).toFixed(3)} %, ` +
+          `cut faces ${(100 * out.diag.faceStress).toFixed(1)} %` +
+          (out.diag.faceOk ? "" : " — BOX TOO SMALL")
+        : "no solve";
+      const shellLine = out.shell
+        ? `; surface ${out.shell.trisScored.toLocaleString()}/${out.shell.trisTotal.toLocaleString()} elements` +
+          `, edge/h ${out.shell.edgeHMean.toFixed(2)}` +
+          (out.shell.skippedSliver > 0 ? `, ${out.shell.skippedSliver} slivers dropped` : "")
+        : "";
       appendLog(
         set,
-        `  ${out.solve.iterations} iterations, driver slip ${(100 * out.diag.driverSlip).toFixed(3)} %, ` +
-          `cut faces ${(100 * out.diag.faceStress).toFixed(1)} %` +
-          (out.diag.faceOk ? "" : " — BOX TOO SMALL") +
+        `  ${solveLine}${shellLine}` +
           (f
-            ? `; ${f.kind} ${f.value.toPrecision(4)} vs global ${f.global.toPrecision(4)} ` +
+            ? `; ${refineHeadlineKind(r.field)} ${f.value.toPrecision(4)} vs ` +
+              `${f.fromShell ? "cells" : "global"} ${f.global.toPrecision(4)} ` +
               `(${f.deltaPct >= 0 ? "+" : ""}${f.deltaPct.toFixed(1)} %)`
             : "")
       );

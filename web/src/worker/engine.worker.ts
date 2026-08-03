@@ -577,6 +577,7 @@ self.onmessage = async (ev: MessageEvent<EngineWorkerRequest>) => {
                 refine: msg.refine,
                 cellCap: msg.cellCap,
                 kind: msg.kind,
+                mode: msg.mode,
                 printed: msg.printed,
               })
             )

@@ -194,6 +194,8 @@ export interface EngineRequests {
     cellCap: number;
     /** The field the viewport is showing — picks the headline quantity. */
     kind: string;
+    /** Which reading to produce (§27.6). Omitted = "voxel", the shipping path. */
+    mode: RefineMode;
     printed: PrintedOptions | null;
   };
   /** The refined box drawn in place: either its own voxel hull or the part
@@ -332,6 +334,15 @@ export interface EngineResponses {
   clearRefine: void;
 }
 
+/** How a local refinement reads the stress (DESIGN §27.6).
+ *
+ *  - `voxel`   — re-voxelize the box at h/N and re-solve it. The shipping path.
+ *  - `surface` — no solve at all: read the EXISTING displacement field on the
+ *                part's own CAD triangles, with σ·n = 0 imposed exactly. Needs a
+ *                fine, well-shaped tessellation, hence the STEP-import gate.
+ *  - `both`    — re-solve the box, then read the surface off ITS field. */
+export type RefineMode = "voxel" | "surface" | "both";
+
 /** Which surface a refinement is drawn on (§27 dec. 15). `stl` is the part's
  *  own CAD surface clipped to the box — what the feature is read off; `voxel`
  *  is the sub grid's hull, which shows the mesh the number came from. */
@@ -380,10 +391,58 @@ export interface RefineField {
   at: { x: number; y: number; z: number };
 }
 
+/** One quantity read on the part SURFACE (§27.6). Deliberately a different
+ *  shape from `RefineField`: a surface element has no recovered-vs-raw band
+ *  (there is no cut cell to recover) and no wall/infill provenance (it is always
+ *  wall — that is the modelling assumption), and it carries instead the
+ *  extreme-value check a per-triangle peak needs. */
+export interface RefineShellField {
+  /** "s1" | "vm" | "sf". */
+  kind: string;
+  /** The extreme over the scored elements — max for a stress, min for SF. */
+  value: number;
+  /** The 99.9th percentile of the same set (0.1st for SF). Far from `value`
+   *  means the headline rests on ONE element, not on a field. */
+  robust: number;
+  /** What the CELL field says about the same quantity over the same box. */
+  global: number;
+  deltaPct: number;
+}
+
+/** The surface-shell block of a refinement (§27.6). A shell has no solve, so
+ *  its trustworthiness lives in the mesh statistics instead of a residual. */
+export interface RefineShell {
+  /** Was it read off the refined sub grid, or off the global one? */
+  onSubmodel: boolean;
+  fields: RefineShellField[];
+  trisTotal: number;
+  trisOk: number;
+  trisScored: number;
+  /** Dropped as slivers — their constant-strain gradient is noise. */
+  skippedSliver: number;
+  /** Dropped for want of a fully-active displacement sample at depth. */
+  skippedUnsupported: number;
+  /** Element edge length in units of the cell size. Well under ~0.2 and the
+   *  elements differentiate inside one cell; well over ~2 and they average
+   *  across cells and wash the peak out. */
+  edgeHMin: number;
+  edgeHMean: number;
+  edgeHMax: number;
+  /** max|σ·n| / max|σ|. Zero BY CONSTRUCTION — a non-zero value is a bug in the
+   *  tangent frame, not a property of the load. */
+  tractionResidual: number;
+}
+
 /** `localRefine`: the card's whole payload. */
 export interface RefineResult {
+  /** Which reading this is. */
+  mode: RefineMode;
   box: { lo: [number, number, number]; hi: [number, number, number]; h: number; cells: number };
+  /** The CELL readings off the sub grid. EMPTY in `surface` mode, which solves
+   *  nothing and therefore has no sub grid to read. */
   fields: RefineField[];
+  /** The SURFACE reading. Null in `voxel` mode. */
+  shell: RefineShell | null;
   headline: { refined: number; global: number } | null;
   /** Null on a solid model, where both material modes coincide. */
   attribution: {
@@ -396,6 +455,7 @@ export interface RefineResult {
      *  too small and the cut faces sit in material the driver never saw. */
     disagree: boolean;
   } | null;
+  /** Null in `surface` mode: no solve, no driver, nothing to diagnose. */
   diag: {
     drivenNodes: number;
     undrivenNodes: number;
@@ -410,8 +470,9 @@ export interface RefineResult {
     /** The peak sits within a few cells of a box face — the concentration may
      *  extend outside the box. */
     peakNearFace: boolean;
-  };
-  solve: { iterations: number; converged: boolean };
+  } | null;
+  /** Null in `surface` mode. */
+  solve: { iterations: number; converged: boolean } | null;
   surfaceRecovery: boolean;
   faceDisagreeLimit: number;
 }

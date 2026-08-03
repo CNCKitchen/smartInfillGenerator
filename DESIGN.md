@@ -2094,3 +2094,104 @@ The plan doc's Phase 1 — geometric resolution flagging from `cut_normals`
 curvature — remains unbuilt and unvalidated; nothing here depends on it. Per-step
 correction tables, multiple simultaneous refinements, persistence, and any
 coupling to the optimizer or export.
+
+### 27.6 Surface-shell read-back — stress on the CAD triangles (built 2026-08-03)
+
+**Requested as a test, and explicitly reversible.** A second way to read the
+refinement box: lay constant-strain triangles on the part's *own* tessellation,
+sample the hex solve's displacement field at their corners, and close the stress
+state with the condition that actually holds on an outer surface. Gated to STEP
+imports, offered as a **Method** picker on the refine card, default off.
+
+**The physics, and the one correction to the request.** The ask was plane
+*strain*. On a traction-free outer surface that is the wrong closure: it sets
+ε_nn = 0 and so manufactures σ_nn = λ(ε_tt + ε_ss) on a face that carries no
+traction, inflating σ₁ by roughly ν/(1−ν) of the in-plane sum and getting the
+triaxiality — hence von Mises and SF — wrong. The shipped closure is **plane
+stress**: impose σ·n = 0, which for an isotropic material collapses to the
+textbook tangent-frame law with no 3×3 solve. The `uniaxial_patch_…` unit tests
+pin it; plane strain would return 1.17·S where they assert S.
+
+Two consequences worth stating plainly. (a) The closure is only valid where σ·n
+really vanishes — an **outer surface**. Read the same field on a plane whose
+normal has a load component and it returns ~0.35·S, correctly, because that
+plane is not free; the mode is therefore never for a section cut. (b) The
+elements use **solid isotropic** material (`settings.e0`) on every result kind,
+per Stefan's call that the surface of a printed part is wall. That is defensible
+micromechanics, not a simplification: in-plane the wall and the infill beneath
+it are in PARALLEL and share the tangential strain, so `E_solid · ε` is the
+stress in the actual extrusion rather than a homogenized fiction. It reads
+*higher* than the cell field on an as-printed result by roughly E_solid/E_eff,
+and the card says so.
+
+| # | Topic | Decision |
+|---|-------|----------|
+| A | Modes | **Voxel** (the shipping re-solve, still the default), **Surface** (no solve at all — read the existing global field on the triangles), **Both** (re-solve the box, then read the surface off *its* field). |
+| B | Gate | **STEP imports only** (`stepInfo !== null`). The tessellation IS the element mesh here, so a coarse or sliver-ridden STL would be differentiated as faithfully as a good one and would report the mesher's noise as stress. meshStep tessellates from the exact CAD surface with a controlled sag. `surfshell` still drops slivers by aspect ratio and reports the edge-length distribution — the gate is the first line of defence, not the only one. |
+| C | Where the strain is sampled | **NOT on the surface.** Sampling on it reads the Ansys fillet **25 % HIGH off a mesh that cannot resolve the fillet at all**, for two structural reasons: a surface vertex sits in a CUT cell whose trilinear support must be renormalized over the active nodes, and the active set changes *from vertex to vertex*, so two corners of one triangle read two differently-extrapolated fields and the difference lands in the gradient as fiction; and a cut cell is an ersatz soft continuum whose strain is not the material's even after `material_factor`. So the triangle is sampled at **two depths where the support is fully active (0.5 h and 1.5 h)** and the tangential strain is linearly extrapolated back to the surface. This is F3 surface recovery's idea one derivative earlier. Linear is the right order: the extrapolation is exact for any strain linear in depth, which covers both the constant-strain patch tests and beam bending — one depth alone would shave a bending peak by d/R. |
+| D | Elements | The **whole original triangles** that reach into the box, never the clipped fragments: clipping makes slivers whose CST gradient is noise. `clip_tris_to_box_parents` maps each drawn fragment back to its parent's reading, so the picture stops at the box face while the physics never runs on a sliver. |
+| E | Scoring | `surfshell::scored_tris` — the surface analogue of dec. 12. Elements within 2 h of an **artificial cut** face are dropped (penalty-spring layer); a face that is not open is the part's own surface and is the thing being measured, so nothing is dropped there. The BC-singularity exclusion applies too, but **its source differs by grid**: on the sub grid it is the submodel's own `score`, because re-deriving it would mean assembling the whole part's BCs against a grid a few mm across, where a support elsewhere on the part maps to no node and fails outright (found by the smoke test). |
+| F | Reported | σ₁, von Mises, SF as before, plus the **99.9th percentile beside the peak**. A per-triangle extreme over ~17 000 elements is an extreme-value statistic; the spread between the two is the surface analogue of the cell path's recovered-vs-raw band, and the card leads with the percentile when they differ by more than 5 %. |
+| G | Diagnostics | A shell has no residual, so its trustworthiness is the **mesh**: scored/total elements, edge length in units of h (the honest window is ~0.2–2.5; under it the element differentiates inside one cell, over it it averages across cells and flattens the peak), slivers and unsupported drops, and the **traction residual** — which is zero BY CONSTRUCTION, kept so a tangent-frame bug cannot hide. |
+| H | Presentation | The surface reading **supersedes** the cell reading when both are present, with the cell number shown underneath and labelled. Two conventions with equal billing is how a reader ends up quoting whichever is larger. In the shell modes the "Draw on" picker is **gone** and the overlay is forced to the part surface: the sub-grid hull would carry the *other* convention's numbers under one legend, which is exactly what dec. 15 exists to prevent. |
+| I | Authority | Unchanged from dec. 17 — **strictly nothing** outside the card. |
+
+#### Measured (`tests/surfshell_validate.rs`, `--ignored`, ~8 s)
+
+**Round Ø10 × 60 cantilever in bending**, where σxx = −M·y/I is closed-form and
+the surface normal sweeps every angle. Error in σxx as % of the extreme fibre
+stress at that station:
+
+| h (cells/radius) | shell, near-axis | shell, off-axis | cells, near-axis | cells, off-axis |
+|---|---|---|---|---|
+| 1.0 mm (5) | **3.38** | **2.98** | 23.43 | 16.07 |
+| 0.5 mm (10) | **2.40** | **2.66** | 11.51 | 10.93 |
+
+Five to seven times better than the cell read-back, and it converges under
+h-refinement (the assertion that keeps it from being a coincidence). Two things
+were **not** as predicted going in: the gain is not concentrated in the off-axis
+bin — the cells are *worse* near a grid axis — so this is not a staircase-
+orientation story but a boundary-cell story; and the shell's own error flattens
+out around 2.5 %, a floor set by the voxelized geometry (a staircased cylinder
+has the wrong second moment), which no read-back can remove.
+
+**Ansys stepped bar, σ₁ at the 1 mm fillet** (reference 108.23 MPa, case 7.12
+LC2), all four readings over the same box:
+
+| | cells | shell (max) | shell (99.9th) |
+|---|---|---|---|
+| global h = 0.5 | 60.98 (−43.7 %) | **106.06 (−2.0 %)** | 104.28 (−3.6 %) |
+| submodel h = 0.125 | 86.08 (−20.5 %) | 122.95 (+13.6 %) | 118.06 (+9.1 %) |
+
+**This refutes the prediction the feature was scoped on.** The expectation was
+that the shell could not move the fillet reading, because it differentiates the
+same displacement field and adds no resolution. It moves it from −43.7 % to
+−2.0 % *on the coarse solve* — which says the coarse displacement field
+contained the fillet all along and almost the entire −43.7 % was **read-back
+error at the boundary**, not missing resolution. That is consistent with why F3
+exists, and it is the most useful thing measured here.
+
+It is not, however, a claim that the shell is simply more accurate. It
+**overshoots on the finer mesh** (+9…+14 % at h/4), so the −2.0 % is partly
+cancellation and the sequence is not converging on 108 from below. A third test,
+`shell_on_a_submodel_matches_the_closed_form`, was added to localize the blame:
+the same cantilever refined at mid-span where nothing concentrates reads **3.13 %
+mean vs the closed form**, i.e. the same as shell-on-global. So reading a driven
+box is unbiased and the fillet's overshoot belongs to the fillet — a peak whose
+value is genuinely mesh-sensitive — rather than to the mode. Anyone quoting the
+h/4 surface number should treat it as an upper bound.
+
+Also gated: `regbench --check` **PASS, every quality metric +0.000 %** (the
+`sf_from_stress` extraction out of `sf_cells_ti` is bit-identical), 124 core lib
+tests, `tsc` clean, and `smoke-wasm.mjs` **all passed** with a new §27.6 block
+covering the contract the browser depends on — `surface` costs no solve and
+reports none, an over-cap box does not block it (nothing is voxelized), the
+shell refuses to fake a voxel hull, `both` reports both readings, and the
+drawn ≤ reported invariant survives the new convention.
+
+**Not covered, deliberately.** Anisotropic surface material (dec. B fixes it
+solid by decision, so a wall printed at an angle to the surface is not modelled);
+concave regions where two depth samples straddle a thin section; and the
+extreme-value behaviour of the peak on meshes much finer than h, which is
+reported rather than solved. As a test feature under dec. I it has authority over
+nothing, so these bound the reading, not the design.

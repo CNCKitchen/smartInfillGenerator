@@ -244,30 +244,41 @@ pub fn sf_cells_ti(
                     [sxx, syy, szz, sxy, syz, szx] = s;
                 }
 
-                let sf_m = || -> f64 {
-                    let vm = (0.5
-                        * ((sxx - syy).powi(2) + (syy - szz).powi(2) + (szz - sxx).powi(2))
-                        + 3.0 * (sxy * sxy + syz * syz + szx * szx))
-                        .sqrt();
-                    ((spec.strength * factor) / vm.max(1e-9)).min(SF_CAP)
-                };
-                let sf_z = || -> f64 {
-                    let qt = szz.max(0.0) / (spec.strength_z * factor).max(1e-9);
-                    let qs2 = (syz * syz + szx * szx)
-                        / (spec.shear_z * factor).max(1e-9).powi(2);
-                    let q = qt * qt + qs2;
-                    if q <= 1e-18 { SF_CAP } else { (1.0 / q.sqrt()).min(SF_CAP) }
-                };
-                let sf = match spec.measure {
-                    SfMeasure::Material => sf_m(),
-                    SfMeasure::Layer => sf_z(),
-                    SfMeasure::Both => sf_m().min(sf_z()),
-                };
-                out[ci] = sf as f32;
+                out[ci] = sf_from_stress([sxx, syy, szz, sxy, syz, szx], spec, factor) as f32;
             }
         }
     }
     out
+}
+
+/// The §17 safety factor of ONE stress tensor (Voigt [xx, yy, zz, xy, yz, zx]),
+/// against allowables scaled by `factor` — the cell's material share, or 1.0 for
+/// genuinely solid material (a `surfshell` element). Both branches are the
+/// arithmetic `sf_cells_ti` has always used, lifted out unchanged so the cell
+/// field and the surface shell cannot drift apart.
+///
+/// `sf_m` is von Mises against the in-plane tensile strength; `sf_z` is the §15
+/// layer-adhesion interaction (cross-layer tension + interlayer shear, layers
+/// normal to +z). Both cap at [`SF_CAP`].
+pub fn sf_from_stress(s: [f64; 6], spec: &StrengthSpec, factor: f64) -> f64 {
+    let [sxx, syy, szz, sxy, syz, szx] = s;
+    let sf_m = || -> f64 {
+        let vm = (0.5 * ((sxx - syy).powi(2) + (syy - szz).powi(2) + (szz - sxx).powi(2))
+            + 3.0 * (sxy * sxy + syz * syz + szx * szx))
+            .sqrt();
+        ((spec.strength * factor) / vm.max(1e-9)).min(SF_CAP)
+    };
+    let sf_z = || -> f64 {
+        let qt = szz.max(0.0) / (spec.strength_z * factor).max(1e-9);
+        let qs2 = (syz * syz + szx * szx) / (spec.shear_z * factor).max(1e-9).powi(2);
+        let q = qt * qt + qs2;
+        if q <= 1e-18 { SF_CAP } else { (1.0 / q.sqrt()).min(SF_CAP) }
+    };
+    match spec.measure {
+        SfMeasure::Material => sf_m(),
+        SfMeasure::Layer => sf_z(),
+        SfMeasure::Both => sf_m().min(sf_z()),
+    }
 }
 
 /// Criterion mask: solid cells minus (solid-mode) ersatz-void design cells,

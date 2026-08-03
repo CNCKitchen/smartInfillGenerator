@@ -1,0 +1,688 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Stefan Hermann (CNC Kitchen) <stefan@cnckitchen.com>
+
+//! SURFACE-SHELL stress (DESIGN §27.6) — read the stress on the exact CAD
+//! surface instead of on the voxel staircase.
+//!
+//! The idea, and its honest limits. A constant-strain triangle laid on the part
+//! surface has three vertices; sampling the hex solve's displacement field at
+//! them gives the two in-plane derivatives of `u` — and *only* those two. The
+//! third, `∂u/∂n`, is exactly the derivative the voxel read-back computes worst:
+//! it is one-sided at a boundary cell, taken across a cut whose occupancy is a
+//! smeared fraction, and it is what the staircase corrupts. This module throws
+//! it away and replaces it with the one thing that is known exactly on an outer
+//! surface — that it carries no traction:
+//!
+//! ```text
+//!   σ·n = 0   ⇒   σ_nn = σ_nt = σ_ns = 0
+//! ```
+//!
+//! For an isotropic material that closes the state with the textbook PLANE
+//! STRESS law in the tangent frame; no 3×3 solve, no through-thickness unknown.
+//! Note it is plane STRESS, not plane strain: plane strain sets ε_nn = 0, which
+//! manufactures σ_nn = λ(ε_tt + ε_ss) on a face that by definition carries none,
+//! and inflates σ₁ by ~ν/(1−ν) of the in-plane sum.
+//!
+//! **What this does and does not buy.** It does NOT add resolution — the
+//! displacement field is the driver's, and differentiating its trilinear
+//! interpolant on finer triangles resamples it rather than refining it. A
+//! feature the hex mesh cannot see stays invisible. What it buys is
+//! (a) evaluation on the true surface rather than on the staircase, and
+//! (b) an exactly traction-free stress state there, which the voxel field can
+//! only enforce for normals quantized to ±x/±y/±z (`tests/surfstress.rs`
+//! measures the residual this leaves). Pair it with a `submodel` run and both
+//! corrections apply at once.
+//!
+//! **Why solid isotropic material even on an as-printed result.** The surface
+//! of a printed part is wall — solid extrusion. In-plane, the wall and the
+//! infill beneath it are in PARALLEL and share the tangential strain, so the
+//! wall carries `E_solid · ε_tangential` while the homogenized cell carries
+//! `E_eff · ε_tangential`. Feeding the homogenized strain through the solid law
+//! is therefore the stress in the actual wall filament, not a smeared fiction —
+//! which is the number a user comparing against a tensile datasheet wants. The
+//! consequence, stated plainly on the card: this reads HIGHER than the cell
+//! field on an as-printed result by roughly `E_solid / E_eff`, and the two are
+//! not interchangeable.
+
+use crate::strength::{sf_from_stress, StrengthSpec};
+use crate::stress::principals;
+use crate::VoxelGrid;
+
+/// Solid-material constants the shell elements use. Deliberately NOT the cell's
+/// effective modulus — see the module note on wall/infill iso-strain.
+#[derive(Clone, Copy, Debug)]
+pub struct ShellOpts {
+    /// Solid Young's modulus (MPa).
+    pub e0: f64,
+    pub nu: f64,
+    /// Allowables for the safety-factor field; `None` skips it.
+    pub strength: Option<StrengthSpec>,
+    /// The two sampling depths below the surface, in units of the grid's `h`.
+    /// See [`DEPTH`] for why this is not simply `(0.0, _)`.
+    pub depth: (f64, f64),
+}
+
+/// Where the tangential strain is actually sampled, in cells below the surface,
+/// and the single most important number in this module.
+///
+/// **Sampling ON the surface does not work**, and the failure is not subtle: it
+/// reads the Ansys fillet 25 % HIGH off a mesh that cannot resolve the fillet at
+/// all. Two reasons, both structural:
+///
+/// * A surface vertex sits in a CUT cell. Its trilinear support includes nodes
+///   that touch nothing but void, so the sampler has to renormalize over the
+///   active ones — and the active set *changes from vertex to vertex*. Two
+///   corners of one triangle then read two differently-extrapolated fields, and
+///   the difference lands in the gradient as pure fiction.
+/// * A cut cell is an ERSATZ soft continuum, not the material. Its strain is not
+///   the material's strain even after `material_factor` divides the occupancy
+///   back out — which is precisely why the cell read-back runs F3
+///   (`stress::recover_surface`: throw the boundary cells away, fit from the
+///   clean interior).
+///
+/// So this does the same thing one derivative earlier. The triangle is sampled
+/// at two depths where the trilinear support is FULLY active, and the tangential
+/// strain — which varies linearly through the thickness in bending, the case
+/// that matters — is linearly extrapolated back to the surface:
+///
+/// ```text
+///   ε(0) = ε(d₁)·d₂/(d₂−d₁) − ε(d₂)·d₁/(d₂−d₁)
+/// ```
+///
+/// The extrapolation is EXACT for any field whose tangential strain is linear in
+/// depth, so both the constant-strain patch tests and beam bending come back
+/// exact; sampling at one depth instead would shave a bending peak by `d/R`.
+pub const DEPTH: (f64, f64) = (0.5, 1.5);
+
+impl ShellOpts {
+    /// The shipping configuration: solid material, default sampling depths.
+    pub fn new(e0: f64, nu: f64, strength: Option<StrengthSpec>) -> Self {
+        Self { e0, nu, strength, depth: DEPTH }
+    }
+}
+
+/// A triangle whose shape makes its constant-strain gradient untrustworthy is
+/// dropped rather than reported. The measure is the ratio of the longest edge
+/// squared to (4/√3)·area — 1.0 for an equilateral triangle, growing without
+/// bound as a triangle degenerates into a sliver. Clipping a good CAD mesh to a
+/// box necessarily makes slivers along the box faces; those are display
+/// geometry, not measurement geometry.
+pub const MAX_ASPECT: f64 = 20.0;
+
+/// One surface element's reading.
+#[derive(Clone, Copy, Debug)]
+pub struct ShellTri {
+    /// Stress in the GLOBAL frame, Voigt order [xx, yy, zz, xy, yz, zx].
+    /// All-NaN when the element was skipped.
+    pub sigma: [f32; 6],
+    pub area: f32,
+    /// Outward normal as wound (CCW = outward, the mesh convention).
+    pub normal: [f32; 3],
+    /// Did this element produce a reading?
+    pub ok: bool,
+}
+
+impl ShellTri {
+    fn skipped() -> Self {
+        Self { sigma: [f32::NAN; 6], area: 0.0, normal: [0.0; 3], ok: false }
+    }
+}
+
+/// Why elements were dropped, and how the mesh sits against the grid — the
+/// numbers that say whether the reading may be believed. A surface shell has no
+/// solve and therefore no residual to report; THIS is its diagnostic.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ShellQuality {
+    pub tris_total: usize,
+    pub tris_ok: usize,
+    /// Dropped: no active node supported the displacement sample (the triangle
+    /// sits outside the grid's material — a voxelization that lost the feature).
+    pub skipped_unsupported: usize,
+    /// Dropped: sliver or zero area (see [`MAX_ASPECT`]).
+    pub skipped_sliver: usize,
+    /// Edge length in units of the grid's `h`, over the elements that reported.
+    /// Well under 1 means the element differentiates INSIDE one hex cell and
+    /// the field it sees is the cell's own trilinear one; well over 1 means it
+    /// averages across cells and washes the peak out. The honest window is
+    /// roughly 0.2 … 1.5.
+    pub edge_h_min: f64,
+    pub edge_h_mean: f64,
+    pub edge_h_max: f64,
+    /// Largest |σ·n| / max|σ| left over. Zero BY CONSTRUCTION here (that is the
+    /// point), kept so a caller can assert it and catch a frame-rotation bug.
+    pub traction_residual: f64,
+}
+
+/// The field over a triangle set.
+#[derive(Clone, Debug)]
+pub struct ShellField {
+    pub tris: Vec<ShellTri>,
+    pub quality: ShellQuality,
+}
+
+impl ShellField {
+    /// Per-element scalar of the named kind, NaN where the element was skipped.
+    /// Kinds mirror [`crate::stress::FieldKind`]'s stress family plus `sf`.
+    pub fn values(&self, kind: &str, opts: &ShellOpts) -> Vec<f32> {
+        self.tris
+            .iter()
+            .map(|t| {
+                if !t.ok {
+                    return f32::NAN;
+                }
+                let s = [
+                    t.sigma[0] as f64,
+                    t.sigma[1] as f64,
+                    t.sigma[2] as f64,
+                    t.sigma[3] as f64,
+                    t.sigma[4] as f64,
+                    t.sigma[5] as f64,
+                ];
+                scalar_of(s, kind, opts) as f32
+            })
+            .collect()
+    }
+
+    /// The extreme over the elements that reported — max for a stress, min for
+    /// a safety factor — with the element it came from.
+    pub fn extreme(&self, kind: &str, opts: &ShellOpts) -> Option<(f64, usize)> {
+        let is_sf = kind == "sf";
+        self.values(kind, opts)
+            .into_iter()
+            .enumerate()
+            .filter(|(_, v)| v.is_finite())
+            .fold(None, |best: Option<(f64, usize)>, (i, v)| match best {
+                Some(b) if (is_sf && b.0 <= v as f64) || (!is_sf && b.0 >= v as f64) => Some(b),
+                _ => Some((v as f64, i)),
+            })
+    }
+}
+
+/// One scalar from a stress tensor. Shares `principals` with the cell path so
+/// σ₁ means the same thing in both readings.
+fn scalar_of(s: [f64; 6], kind: &str, opts: &ShellOpts) -> f64 {
+    match kind {
+        "sf" => match opts.strength {
+            // A shell element is solid wall: material factor 1.
+            Some(spec) => sf_from_stress(s, &spec, 1.0),
+            None => f64::NAN,
+        },
+        "vm" | "svm" => {
+            let p = 0.5
+                * ((s[0] - s[1]).powi(2) + (s[1] - s[2]).powi(2) + (s[2] - s[0]).powi(2))
+                + 3.0 * (s[3] * s[3] + s[4] * s[4] + s[5] * s[5]);
+            let vm = p.sqrt();
+            // `svm` is the SIGNED von Mises the display uses: the magnitude,
+            // carrying the sign of the trace.
+            if kind == "svm" && s[0] + s[1] + s[2] < 0.0 {
+                -vm
+            } else {
+                vm
+            }
+        }
+        "sxx" => s[0],
+        "syy" => s[1],
+        "szz" => s[2],
+        "sxy" => s[3],
+        "syz" => s[4],
+        "szx" => s[5],
+        "s2" => principals(s)[1],
+        "s3" => principals(s)[2],
+        // σ₁ (max principal) is the default — the quantity a textbook Kt and a
+        // max-normal-stress check are defined on.
+        _ => principals(s)[0],
+    }
+}
+
+/// Compute the surface-shell stress for a triangle soup (9 f32 per triangle,
+/// the mesh's own layout) against a nodal displacement field.
+///
+/// `active` is [`crate::solve::active_nodes`] for `grid` — the same
+/// active-aware interpolation the submodel's cut-face driver uses, so a vertex
+/// lying a hair outside the voxel hull still reads the material it belongs to
+/// instead of being diluted toward zero.
+pub fn shell_stress(
+    grid: &VoxelGrid,
+    u: &[f32],
+    active: &[bool],
+    tris: &[[f32; 9]],
+    opts: &ShellOpts,
+) -> ShellField {
+    let mut out = Vec::with_capacity(tris.len());
+    let mut q = ShellQuality {
+        tris_total: tris.len(),
+        edge_h_min: f64::INFINITY,
+        edge_h_max: 0.0,
+        ..Default::default()
+    };
+    let mut edge_sum = 0.0;
+    for t in tris {
+        let p = [
+            [t[0] as f64, t[1] as f64, t[2] as f64],
+            [t[3] as f64, t[4] as f64, t[5] as f64],
+            [t[6] as f64, t[7] as f64, t[8] as f64],
+        ];
+        let a = sub(p[1], p[0]);
+        let b = sub(p[2], p[0]);
+        let cr = cross(a, b);
+        let twice_area = norm(cr);
+        let area = 0.5 * twice_area;
+        let emax = norm(a).max(norm(b)).max(norm(sub(p[2], p[1])));
+        // (4/√3)·area is the area of an equilateral triangle with edge `emax`.
+        let aspect = if area > 0.0 { emax * emax / (2.309401076758503 * area) } else { f64::MAX };
+        if !(aspect <= MAX_ASPECT) || twice_area <= 0.0 {
+            q.skipped_sliver += 1;
+            out.push(ShellTri::skipped());
+            continue;
+        }
+        let n = [cr[0] / twice_area, cr[1] / twice_area, cr[2] / twice_area];
+
+        // Tangent frame: e1 along the first edge, e2 completing it right-handed.
+        // Translating the element along −n leaves all of this unchanged, which
+        // is what makes the two depth samples directly comparable.
+        let l1 = norm(a);
+        let e1 = [a[0] / l1, a[1] / l1, a[2] / l1];
+        let e2 = cross(n, e1);
+        // The third vertex in that frame. y2 ≠ 0 is guaranteed by the aspect
+        // gate above (a zero would mean three collinear points).
+        let x2 = dot(b, e1);
+        let y2 = dot(b, e2);
+
+        // In-plane strains at one depth below the surface. ∂u/∂n is never
+        // formed: the traction condition stands in for it.
+        let strain_at = |depth: f64| -> Option<[f64; 3]> {
+            let off = depth * grid.h;
+            let at = |v: [f64; 3]| {
+                sample_full(grid, u, active, [
+                    v[0] - off * n[0],
+                    v[1] - off * n[1],
+                    v[2] - off * n[2],
+                ])
+            };
+            let (u0, u1, u2) = (at(p[0])?, at(p[1])?, at(p[2])?);
+            // Constant-strain gradient: u is linear over the element, so
+            //   ∂u/∂ξ · l1            = u1 − u0
+            //   ∂u/∂ξ · x2 + ∂u/∂η·y2 = u2 − u0
+            let d1 = sub(u1, u0);
+            let d2 = sub(u2, u0);
+            let du_dxi = [d1[0] / l1, d1[1] / l1, d1[2] / l1];
+            let du_deta = [
+                (d2[0] - x2 * du_dxi[0]) / y2,
+                (d2[1] - x2 * du_dxi[1]) / y2,
+                (d2[2] - x2 * du_dxi[2]) / y2,
+            ];
+            Some([
+                dot(du_dxi, e1),
+                dot(du_deta, e2),
+                dot(du_dxi, e2) + dot(du_deta, e1),
+            ])
+        };
+        let (da, db) = opts.depth;
+        let (ea, eb) = match (strain_at(da), strain_at(db)) {
+            (Some(a), Some(b)) => (a, b),
+            _ => {
+                q.skipped_unsupported += 1;
+                out.push(ShellTri::skipped());
+                continue;
+            }
+        };
+        // Linear extrapolation to depth 0 (see `DEPTH`).
+        let (wa, wb) = (db / (db - da), da / (db - da));
+        let e_xi = wa * ea[0] - wb * eb[0];
+        let e_eta = wa * ea[1] - wb * eb[1];
+        let g_xi_eta = wa * ea[2] - wb * eb[2];
+
+        // Plane stress in the tangent frame (σ_nn = σ_nξ = σ_nη = 0).
+        let f = opts.e0 / (1.0 - opts.nu * opts.nu);
+        let s_xi = f * (e_xi + opts.nu * e_eta);
+        let s_eta = f * (e_eta + opts.nu * e_xi);
+        let s_xi_eta = 0.5 * opts.e0 / (1.0 + opts.nu) * g_xi_eta;
+
+        // Back to the global frame: σ = σ_ξξ e1⊗e1 + σ_ηη e2⊗e2
+        //                             + σ_ξη (e1⊗e2 + e2⊗e1).
+        let comp = |i: usize, j: usize| -> f64 {
+            s_xi * e1[i] * e1[j]
+                + s_eta * e2[i] * e2[j]
+                + s_xi_eta * (e1[i] * e2[j] + e2[i] * e1[j])
+        };
+        let sigma = [
+            comp(0, 0) as f32,
+            comp(1, 1) as f32,
+            comp(2, 2) as f32,
+            comp(0, 1) as f32,
+            comp(1, 2) as f32,
+            comp(2, 0) as f32,
+        ];
+
+        let eh = emax / grid.h;
+        q.edge_h_min = q.edge_h_min.min(eh);
+        q.edge_h_max = q.edge_h_max.max(eh);
+        edge_sum += eh;
+        q.tris_ok += 1;
+        // Free by construction; measured anyway so a frame bug cannot hide.
+        let s = [
+            sigma[0] as f64,
+            sigma[1] as f64,
+            sigma[2] as f64,
+            sigma[3] as f64,
+            sigma[4] as f64,
+            sigma[5] as f64,
+        ];
+        let tn = [
+            s[0] * n[0] + s[3] * n[1] + s[5] * n[2],
+            s[3] * n[0] + s[1] * n[1] + s[4] * n[2],
+            s[5] * n[0] + s[4] * n[1] + s[2] * n[2],
+        ];
+        let smax = s.iter().fold(0f64, |m, v| m.max(v.abs()));
+        if smax > 0.0 {
+            q.traction_residual = q.traction_residual.max(norm(tn) / smax);
+        }
+        out.push(ShellTri {
+            sigma,
+            area: area as f32,
+            normal: [n[0] as f32, n[1] as f32, n[2] as f32],
+            ok: true,
+        });
+    }
+    if q.tris_ok > 0 {
+        q.edge_h_mean = edge_sum / q.tris_ok as f64;
+    } else {
+        q.edge_h_min = 0.0;
+    }
+    ShellField { tris: out, quality: q }
+}
+
+/// Which elements a reading may come from — the surface analogue of §27
+/// dec. 12's scored-cell set.
+///
+/// * `keep[i] = false` for a triangle touching an ARTIFICIAL cut face of the
+///   box (one flagged in `open`), within `margin` of it. Those elements sit in
+///   the penalty-spring layer, exactly like the two-cell shell the voxel path
+///   excludes. A face that is NOT open is the part's own free surface and is
+///   the very thing being measured, so nothing is dropped there.
+/// * `cell_excluded` blanks elements whose centroid falls in an excluded cell
+///   ([`crate::strength::bc_exclusion`] — a re-attached support concentrates
+///   harder at the finer h, so without this the reading finds its own
+///   singularity).
+pub fn scored_tris(
+    grid: &VoxelGrid,
+    tris: &[[f32; 9]],
+    lo: [f64; 3],
+    hi: [f64; 3],
+    open: [bool; 6],
+    margin: f64,
+    cell_excluded: Option<&[bool]>,
+) -> Vec<bool> {
+    tris.iter()
+        .map(|t| {
+            for v in 0..3 {
+                for d in 0..3 {
+                    let c = t[3 * v + d] as f64;
+                    if open[2 * d] && c <= lo[d] + margin {
+                        return false;
+                    }
+                    if open[2 * d + 1] && c >= hi[d] - margin {
+                        return false;
+                    }
+                }
+            }
+            let Some(excl) = cell_excluded else { return true };
+            let ctr = [
+                ((t[0] + t[3] + t[6]) as f64) / 3.0,
+                ((t[1] + t[4] + t[7]) as f64) / 3.0,
+                ((t[2] + t[5] + t[8]) as f64) / 3.0,
+            ];
+            let idx = |d: usize, n: usize| -> Option<usize> {
+                let f = ((ctr[d] - grid.origin[d]) / grid.h).floor();
+                (f >= 0.0 && (f as usize) < n).then_some(f as usize)
+            };
+            match (idx(0, grid.nx), idx(1, grid.ny), idx(2, grid.nz)) {
+                (Some(cx), Some(cy), Some(cz)) => {
+                    !excl[(cz * grid.ny + cy) * grid.nx + cx]
+                }
+                // Outside the grid entirely — the sampler will have dropped it.
+                _ => true,
+            }
+        })
+        .collect()
+}
+
+/// Trilinear sample that insists on FULL active support: if any node carrying
+/// weight is inactive the point is refused outright, rather than renormalized
+/// over what is left.
+///
+/// This is the opposite policy from [`sample_u`], and deliberately so. There,
+/// renormalizing is right: the cut-face driver needs a *value*, and a partly
+/// supported one beats none. Here the value is differentiated, and a
+/// renormalized sample is an extrapolation whose bias varies with the active
+/// pattern — differencing two of them across a triangle turns that variation
+/// into a gradient that is not in the solution.
+fn sample_full(g: &VoxelGrid, u: &[f32], active: &[bool], p: [f64; 3]) -> Option<[f64; 3]> {
+    let (mx, my, mz) = (g.nx + 1, g.ny + 1, g.nz + 1);
+    let f = [
+        (p[0] - g.origin[0]) / g.h,
+        (p[1] - g.origin[1]) / g.h,
+        (p[2] - g.origin[2]) / g.h,
+    ];
+    // Outside the node lattice: the clamp below would silently read the far
+    // edge, so refuse instead.
+    let m = [mx, my, mz];
+    if (0..3).any(|d| f[d] < -1e-6 || f[d] > (m[d] - 1) as f64 + 1e-6) {
+        return None;
+    }
+    let base = [
+        (f[0].floor() as i64).clamp(0, mx as i64 - 2) as usize,
+        (f[1].floor() as i64).clamp(0, my as i64 - 2) as usize,
+        (f[2].floor() as i64).clamp(0, mz as i64 - 2) as usize,
+    ];
+    let t = [
+        (f[0] - base[0] as f64).clamp(0.0, 1.0),
+        (f[1] - base[1] as f64).clamp(0.0, 1.0),
+        (f[2] - base[2] as f64).clamp(0.0, 1.0),
+    ];
+    let mut acc = [0f64; 3];
+    for oz in 0..2 {
+        for oy in 0..2 {
+            for ox in 0..2 {
+                let n = ((base[2] + oz) * my + (base[1] + oy)) * mx + (base[0] + ox);
+                let w = (if ox == 1 { t[0] } else { 1.0 - t[0] })
+                    * (if oy == 1 { t[1] } else { 1.0 - t[1] })
+                    * (if oz == 1 { t[2] } else { 1.0 - t[2] });
+                if w <= 0.0 {
+                    continue;
+                }
+                if !active[n] {
+                    return None;
+                }
+                for c in 0..3 {
+                    acc[c] += w * u[3 * n + c] as f64;
+                }
+            }
+        }
+    }
+    Some(acc)
+}
+
+// ------------------------------------------------------------------ vec3 bits
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn norm(a: [f64; 3]) -> f64 {
+    dot(a, a).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Grid whose only job is to carry `h` and an origin; every node active.
+    fn unit_grid() -> (VoxelGrid, Vec<bool>) {
+        let g = VoxelGrid::solid_box(8, 8, 8, 1.0);
+        let act = vec![true; (g.nx + 1) * (g.ny + 1) * (g.nz + 1)];
+        (g, act)
+    }
+
+    /// Nodal field from a closed-form displacement.
+    fn nodal(g: &VoxelGrid, f: &dyn Fn([f64; 3]) -> [f64; 3]) -> Vec<f32> {
+        let (mx, my, mz) = (g.nx + 1, g.ny + 1, g.nz + 1);
+        let mut u = vec![0f32; mx * my * mz * 3];
+        for k in 0..mz {
+            for j in 0..my {
+                for i in 0..mx {
+                    let p = [
+                        g.origin[0] + i as f64 * g.h,
+                        g.origin[1] + j as f64 * g.h,
+                        g.origin[2] + k as f64 * g.h,
+                    ];
+                    let v = f(p);
+                    let n = (k * my + j) * mx + i;
+                    for c in 0..3 {
+                        u[3 * n + c] = v[c] as f32;
+                    }
+                }
+            }
+        }
+        u
+    }
+
+    fn opts() -> ShellOpts {
+        ShellOpts::new(2000.0, 0.3, None)
+    }
+
+    /// PATCH TEST. A uniaxial state σxx = S on a surface whose normal is ±z:
+    /// the exact displacement field is ux = S/E·x, uy = −νS/E·y, uz = −νS/E·z.
+    /// The tangential strains on that face are the exact ones, so the shell must
+    /// return σxx = S and everything else zero — to float precision, at any
+    /// triangle orientation. This is the test that catches a frame-rotation or a
+    /// plane-strain/plane-stress mix-up: plane strain would return 1.17·S here.
+    #[test]
+    fn uniaxial_patch_is_exact_on_an_axis_face() {
+        let (g, act) = unit_grid();
+        let o = opts();
+        let s = 12.0;
+        let u = nodal(&g, &|p| {
+            [s / o.e0 * p[0], -o.nu * s / o.e0 * p[1], -o.nu * s / o.e0 * p[2]]
+        });
+        // Three differently-shaped triangles on the z = top face.
+        let z = g.origin[2] + g.nz as f64 * g.h;
+        let ox = g.origin[0] + 1.0;
+        let oy = g.origin[1] + 1.0;
+        let tris: Vec<[f32; 9]> = vec![
+            [ox as f32, oy as f32, z as f32, (ox + 2.0) as f32, oy as f32, z as f32,
+             ox as f32, (oy + 2.0) as f32, z as f32],
+            // Rotated 30° in-plane — the frame must not matter.
+            [ox as f32, oy as f32, z as f32, (ox + 1.732) as f32, (oy + 1.0) as f32, z as f32,
+             (ox - 1.0) as f32, (oy + 1.732) as f32, z as f32],
+        ];
+        let f = shell_stress(&g, &u, &act, &tris, &o);
+        assert_eq!(f.quality.tris_ok, 2);
+        for t in &f.tris {
+            assert!((t.sigma[0] as f64 - s).abs() < 2e-2, "σxx = {}", t.sigma[0]);
+            for c in 1..6 {
+                assert!(t.sigma[c].abs() < 2e-2, "σ[{c}] = {} should vanish", t.sigma[c]);
+            }
+        }
+        assert!(f.quality.traction_residual < 1e-5);
+    }
+
+    /// The same state read on a face whose normal is NOT a grid axis — but IS
+    /// perpendicular to the load, so the surface is genuinely traction-free.
+    /// The tangential strains then determine σ completely and the answer is
+    /// still exact. This is the case the voxel staircase cannot get right, and
+    /// the whole reason the mode exists.
+    ///
+    /// (The closure is only valid where σ·n really vanishes. Read the same
+    /// uniaxial state on a plane whose normal has an x-component and this
+    /// returns ~0.35·S — correctly, because that plane is NOT free. The mode is
+    /// therefore for OUTER surfaces only, never for a section cut.)
+    #[test]
+    fn uniaxial_patch_is_exact_on_a_tilted_face() {
+        let (g, act) = unit_grid();
+        let o = opts();
+        let s = -7.5;
+        let u = nodal(&g, &|p| {
+            [s / o.e0 * p[0], -o.nu * s / o.e0 * p[1], -o.nu * s / o.e0 * p[2]]
+        });
+        // A triangle on the plane y + z = c, normal (0,1,1)/√2 ⊥ the load axis.
+        let c = g.origin[1] + g.origin[2] + 9.0;
+        let v = |x: f64, y: f64| [x as f32, y as f32, (c - y) as f32];
+        let a = v(g.origin[0] + 2.0, g.origin[1] + 2.0);
+        let b = v(g.origin[0] + 4.0, g.origin[1] + 2.0);
+        let d = v(g.origin[0] + 2.5, g.origin[1] + 4.0);
+        let tris = vec![[a[0], a[1], a[2], b[0], b[1], b[2], d[0], d[1], d[2]]];
+        let f = shell_stress(&g, &u, &act, &tris, &o);
+        assert_eq!(f.quality.tris_ok, 1);
+        let t = f.tris[0];
+        assert!((t.sigma[0] as f64 - s).abs() < 3e-2, "σxx = {}", t.sigma[0]);
+        for cix in 1..6 {
+            assert!(t.sigma[cix].abs() < 3e-2, "σ[{cix}] = {}", t.sigma[cix]);
+        }
+        // σ₁ of a uniaxial COMPRESSIVE state is ~0, σ₃ is the load.
+        let p = principals([
+            t.sigma[0] as f64, t.sigma[1] as f64, t.sigma[2] as f64,
+            t.sigma[3] as f64, t.sigma[4] as f64, t.sigma[5] as f64,
+        ]);
+        assert!((p[2] - s).abs() < 3e-2, "σ₃ = {}", p[2]);
+    }
+
+    /// Pure in-plane shear: ux = γ·y/2, uy = γ·x/2 on a z-normal face gives
+    /// σxy = G·γ and nothing else.
+    #[test]
+    fn pure_shear_reads_g_gamma() {
+        let (g, act) = unit_grid();
+        let o = opts();
+        let gam = 1e-3;
+        let u = nodal(&g, &|p| [0.5 * gam * p[1], 0.5 * gam * p[0], 0.0]);
+        let z = g.origin[2] + g.nz as f64 * g.h;
+        let tris = vec![[
+            g.origin[0] as f32 + 1.0, g.origin[1] as f32 + 1.0, z as f32,
+            g.origin[0] as f32 + 3.0, g.origin[1] as f32 + 1.0, z as f32,
+            g.origin[0] as f32 + 1.0, g.origin[1] as f32 + 3.0, z as f32,
+        ]];
+        let f = shell_stress(&g, &u, &act, &tris, &o);
+        let expect = o.e0 / (2.0 * (1.0 + o.nu)) * gam;
+        assert!((f.tris[0].sigma[3] as f64 - expect).abs() < 1e-4 * expect.abs().max(1.0));
+        assert!(f.tris[0].sigma[0].abs() < 1e-3);
+    }
+
+    /// A sliver is dropped, not reported. Clipping to a box makes these by the
+    /// hundred and their gradients are noise.
+    #[test]
+    fn slivers_are_dropped() {
+        let (g, act) = unit_grid();
+        let z = g.origin[2] + 4.0;
+        let tris = vec![[
+            g.origin[0] as f32 + 1.0, g.origin[1] as f32 + 1.0, z as f32,
+            g.origin[0] as f32 + 5.0, g.origin[1] as f32 + 1.0, z as f32,
+            g.origin[0] as f32 + 3.0, g.origin[1] as f32 + 1.0001, z as f32,
+        ]];
+        let f = shell_stress(&g, &vec![0f32; act.len() * 3], &act, &tris, &opts());
+        assert_eq!(f.quality.skipped_sliver, 1);
+        assert_eq!(f.quality.tris_ok, 0);
+        assert!(!f.tris[0].ok);
+    }
+
+    /// A triangle over dead grid (no active node) reports nothing rather than
+    /// zero — zero would read as "unstressed here", which is a lie.
+    #[test]
+    fn unsupported_triangles_report_nothing() {
+        let (g, _) = unit_grid();
+        let act = vec![false; (g.nx + 1) * (g.ny + 1) * (g.nz + 1)];
+        let z = g.origin[2] + 4.0;
+        let tris = vec![[
+            g.origin[0] as f32 + 1.0, g.origin[1] as f32 + 1.0, z as f32,
+            g.origin[0] as f32 + 3.0, g.origin[1] as f32 + 1.0, z as f32,
+            g.origin[0] as f32 + 1.0, g.origin[1] as f32 + 3.0, z as f32,
+        ]];
+        let f = shell_stress(&g, &vec![0f32; act.len() * 3], &act, &tris, &opts());
+        assert_eq!(f.quality.skipped_unsupported, 1);
+        assert!(f.values("s1", &opts())[0].is_nan());
+    }
+}
