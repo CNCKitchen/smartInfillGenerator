@@ -8,12 +8,17 @@ import {
   type OptPhase,
   type OptRegion,
   type OptSummary,
+  type PrintedOptions,
   type SlicerFlavor,
 } from "./engine/EngineClient";
 import { EngineSession } from "./engine/EngineSession";
 import type {
   CriterionWorst,
   LoadedModelData,
+  RefineOverlay,
+  RefinePlan,
+  RefineResult,
+  RefineSurface,
   SectionVolume,
   SettingsCandidate,
   SettingsSweepResult,
@@ -266,6 +271,53 @@ export function budgetBounds(s: {
 
 /** The TYPE of a retained result. A result's full identity is (kind, load
  *  step) — see `ResultEntry.id` / `resultStashId`. */
+/** Refinement tiers (DESIGN §27 dec. 4): h/2, h/4 (default), h/8. */
+export const REFINE_TIERS = [2, 4, 8] as const;
+export type RefineTier = (typeof REFINE_TIERS)[number];
+
+/** Default box half-width in GLOBAL cells (§27 dec. 3) — the conservative end
+ *  of the ±1.5×/±3× feature-size rule for a driver of unknown quality. */
+export const REFINE_HALF_CELLS = 8;
+export const REFINE_HALF_MIN = 3;
+export const REFINE_HALF_MAX = 32;
+
+/** Hard ceiling on sub cells per run. Measured, not guessed: the sub grid plus
+ *  its multigrid hierarchy runs about 210 bytes per cell in the wasm heap
+ *  (`eps` + two TI weight fields + the padded node vectors + every coarse
+ *  level), so 8 M cells is ~1.7 GB — the most a 32-bit wasm heap can carry
+ *  alongside the global model without an allocation failure that would take the
+ *  session's result with it. Two runs go sequentially, so this bounds the peak. */
+export const REFINE_CELL_CAP = 8_000_000;
+
+/** The live refinement's UI state. */
+export interface RefineUi {
+  /** The clicked point, in analysis (undeformed) world mm. */
+  at: [number, number, number];
+  /** Where the click landed, in client pixels — the box marker, not the card. */
+  screen: { x: number; y: number };
+  /** Card position in client pixels. It docks out of the way rather than over
+   *  the point: the box IS the thing being looked at, and anchoring the panel
+   *  to it puts the panel on top of it. Dragged by the header from there. */
+  card: { x: number; y: number } | null;
+  halfCells: number;
+  tier: RefineTier;
+  /** Which surface the box is drawn on (§27 dec. 15). */
+  surface: RefineSurface;
+  /** The box, priced without voxelizing anything — updates live with the slider. */
+  plan: RefinePlan | null;
+  /** Null until it has been run. */
+  result: RefineResult | null;
+  /** Value range of what is actually DRAWN in the box, so "fit to visible" can
+   *  fit to the refinement rather than to the whole part it sits in. */
+  range: [number, number] | null;
+  /** The result id + field the refinement was read off, so the card can be
+   *  dropped the moment either changes. */
+  resultId: string | null;
+  field: string;
+  busy: boolean;
+  error: string | null;
+}
+
 export type ResultKind =
   | "optimized"
   | "uniform"
@@ -828,6 +880,20 @@ interface AppState {
     legendMax: number | null;
     showExtremes: boolean;
   } | null;
+  /** DESIGN §27 — the live LOCAL REFINEMENT. One at a time, session-only, and
+   *  dropped on any input change: it is a reading, not a result, so it has no
+   *  staleness badge, no roster entry and nothing in the project file. */
+  refine: RefineUi | null;
+  /** A right-click that landed on a refinable surface, awaiting the "Refine
+   *  here" confirmation. The menu step exists so the exaggeration can be
+   *  dropped to 0 BEFORE the box is drawn: the pick is re-projected onto the
+   *  undeformed geometry (that is where the analysis grid lives), so on an
+   *  exaggerated part the box would otherwise appear detached from the surface
+   *  that was clicked. */
+  refineOffer: { at: [number, number, number]; screen: { x: number; y: number } } | null;
+  /** Deformation exaggeration from before a refinement zeroed it — restored on
+   *  close. Same handshake the reaction view uses (`reactionPrevDeform`). */
+  refinePrevDeform: number | null;
   /** Retained, selectable results for the Results view's switcher. */
   results: ResultEntry[];
   /** Which retained result the Results (deformed) view is showing — a
@@ -1228,6 +1294,27 @@ interface AppState {
   logNote(msg: string): void;
   /** Switch the Results view to a retained result (instant — engine-stashed). */
   selectResult(id: string): Promise<void>;
+  // ---- DESIGN §27: local refinement ----
+  /** Right-click landed on the result surface: offer "Refine here" at the
+   *  cursor. Nothing is drawn and nothing moves until it is taken. */
+  offerRefine(point: [number, number, number], screen: { x: number; y: number }): void;
+  dismissRefineOffer(): void;
+  /** Take the offer: drop the exaggeration to 0, open the card on that point
+   *  and price its default box. Does NOT solve — the user sets the box first. */
+  beginRefine(point: [number, number, number], screen: { x: number; y: number }): Promise<void>;
+  /** Resize the box (slider / mouse wheel) or change the tier, and re-price. */
+  setRefineBox(halfCells: number): Promise<void>;
+  setRefineTier(tier: RefineTier): Promise<void>;
+  /** Redraw the box on the part surface or on the sub grid's voxel hull. Free
+   *  — the refinement is already solved, only the overlay is refetched. */
+  setRefineSurface(surface: RefineSurface): Promise<void>;
+  /** Move the card (header drag). */
+  setRefineCardPos(pos: { x: number; y: number }): void;
+  /** Voxelize, drive and solve — the expensive part, behind its own button so
+   *  the cost is always consented to. */
+  runRefine(): Promise<void>;
+  /** Drop the refinement, in the engine and in the viewport. */
+  closeRefine(): void;
   /** Pin the legend's color range to the CURRENT step's data (the "fit"
    *  button) so stepping through load cases stays comparable. */
   fitLegend(): void;
@@ -2019,9 +2106,141 @@ export interface SceneEvents {
   /** Display-only orientation preview (DESIGN §15): rotate the part so the
    *  given layer normal (part frame) points up; null restores the true pose. */
   onOrientationPreview?: (dir: [number, number, number] | null) => void;
+  /** DESIGN §27 — the local-refinement box outline (nulls clear). */
+  onRefineBox?: (
+    lo: [number, number, number] | null,
+    hi?: [number, number, number]
+  ) => void;
+  /** DESIGN §27 — the refined box drawn in place (null clears). */
+  onRefineHull?: (data: RefineOverlay | null) => void;
+  /** DESIGN §27 — install/remove the right-click "Refine here" pick handler.
+   *  Installed only while a refinable result is live, so brush/erase modes,
+   *  setup views and non-stress fields never see it. */
+  onRefinePickHandler?: (
+    fn:
+      | ((p: { point: [number, number, number]; clientX: number; clientY: number }) => void)
+      | null
+  ) => void;
 }
 
 export const sceneEvents: SceneEvents = {};
+
+// ---- DESIGN §27: local refinement helpers ----
+
+/** Which quantity a refinement headlines for a given display field. Mirrors
+ *  `normalize_refine_kind` in the engine — the two must agree or the card would
+ *  label the wrong number. */
+export function refineHeadlineKind(field: string): "s1" | "vm" | "sf" {
+  if (/^sf/.test(field)) return "sf";
+  if (field === "vm" || field === "svm") return "vm";
+  return "s1";
+}
+
+/** May the live result be refined (§27 dec. 1)? As-printed and Solid only,
+ *  and only while a stress or safety-factor field is displayed — an optimized
+ *  or uniform result carries a density field that is a solve OUTPUT, and Part
+ *  Topo masks its shape; modal and build-sim are out of scope entirely.
+ *  The envelope pseudo-step has no single driver, so it is excluded too
+ *  (§27 dec. 10 — the UI offers a one-click switch to the governing step). */
+export function refinableResult(s: AppState): boolean {
+  const e = s.results.find((r) => r.id === s.activeResultId);
+  if (!e || isEnvelope(e)) return false;
+  if (e.kind !== "asprinted" && e.kind !== "solid") return false;
+  if (resultStale(e, s.resultEpochs)) return false;
+  return /^(s1|s2|s3|vm|svm|sxx|syy|szz|sxy|syz|szx|sf)/.test(s.resultField);
+}
+
+/** The print structure the walls-resolved run rebuilds — null for a Solid
+ *  result, where both material modes coincide and one solve runs. */
+function refinePrintedOpts(s: AppState): PrintedOptions | null {
+  const e = s.results.find((r) => r.id === s.activeResultId);
+  if (!e || e.kind !== "asprinted") return null;
+  const curve = s.curves[s.pattern];
+  return {
+    infillPct: s.printInfill,
+    exponent: curve.exponent,
+    coeff: curve.coeff,
+    perimeters: s.perimeters,
+    lineWidth: s.lineWidth,
+    topBottomLayers: s.topBottomLayers,
+    layerHeight: s.layerHeight,
+    anisotropic: s.anisotropicInfill,
+    tiRatios: activeTiRatios(s),
+  };
+}
+
+/** Fetch the box's overlay, falling back to the voxel hull when the part
+ *  surface has nothing inside the box — a refinement around an INTERIOR
+ *  concentration is a perfectly good refinement, it just has no skin to paint.
+ *  Returns the surface actually drawn. */
+async function fetchRefineOverlay(
+  field: string,
+  surface: RefineSurface
+): Promise<{ data: RefineOverlay; surface: RefineSurface; range: [number, number] | null }> {
+  let data: RefineOverlay;
+  let drawn: RefineSurface = surface;
+  if (surface === "stl") {
+    try {
+      data = await engine.refineOverlay(field, "stl");
+    } catch {
+      data = await engine.refineOverlay(field, "voxel");
+      drawn = "voxel";
+    }
+  } else {
+    data = await engine.refineOverlay(field, "voxel");
+  }
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const v of data.values) {
+    if (!Number.isFinite(v)) continue; // NaN = a cell the reading excludes
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  return { data, surface: drawn, range: lo <= hi ? [lo, hi] : null };
+}
+
+/** Stretch the drawn range to contain the number the card reports, so "fit to
+ *  the box" produces a scale the headline actually sits on. They differ by the
+ *  nodal averaging: the card reports a CELL extreme over the scored set, the
+ *  picture shows that field averaged to the nodes and interpolated at the
+ *  surface, which always shaves the peak. Without this the legend tops out
+ *  BELOW the reported number and nothing on screen is saturated — which reads
+ *  as the two disagreeing when they are the same field. */
+function widenToReported(
+  range: [number, number] | null,
+  result: RefineResult | null,
+  field: string
+): [number, number] | null {
+  const f = result?.fields.find((x) => x.kind === refineHeadlineKind(field));
+  if (!f || !Number.isFinite(f.value)) return range;
+  if (!range) return [f.value, f.value];
+  return [Math.min(range[0], f.value), Math.max(range[1], f.value)];
+}
+
+/** Re-price the box and redraw its outline. Free — no voxelization, no solve —
+ *  so it can run on every slider tick. */
+async function priceRefineBox(
+  set: (p: Partial<AppState>) => void,
+  get: () => AppState
+): Promise<void> {
+  const r = get().refine;
+  if (!r) return;
+  try {
+    const plan = await engine.refinePlan(r.at, r.halfCells, r.tier, REFINE_CELL_CAP);
+    const now = get().refine;
+    if (!now || now.at !== r.at || now.halfCells !== r.halfCells || now.tier !== r.tier) return;
+    set({ refine: { ...now, plan, error: null } });
+    sceneEvents.onRefineBox?.(plan.lo, plan.hi);
+  } catch (err) {
+    const now = get().refine;
+    if (now) {
+      set({
+        refine: { ...now, plan: null, error: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    sceneEvents.onRefineBox?.(null);
+  }
+}
 
 /** Resolve the BCs the solver should see for one load step (DESIGN §13):
  *  drop BCs deactivated in the step and apply its per-step force / pressure
@@ -4193,6 +4412,9 @@ export const useStore = create<AppState>((set, get) => ({
   settingsSfTarget: 2.0,
   settingsApplied: null,
   criterionViewPrev: null,
+  refine: null,
+  refineOffer: null,
+  refinePrevDeform: null,
   results: [],
   activeResultId: null,
   resultEpochs: { ...ZERO_EPOCHS },
@@ -5895,6 +6117,169 @@ export const useStore = create<AppState>((set, get) => ({
 
   logNote(msg) {
     appendLog(set, msg);
+  },
+
+  // ---- DESIGN §27: local refinement ----------------------------------------
+
+  offerRefine(point, screen) {
+    if (!refinableResult(get())) return;
+    set({ refineOffer: { at: point, screen } });
+  },
+
+  dismissRefineOffer() {
+    if (get().refineOffer) set({ refineOffer: null });
+  },
+
+  async beginRefine(point, screen) {
+    const s = get();
+    if (!refinableResult(s)) return;
+    // §27 dec. 15, amended: the box lives on the UNDEFORMED geometry (that is
+    // where the analysis grid is), so an exaggerated part would show it floating
+    // off the surface that was clicked. Drop the exaggeration for the duration
+    // and put it back on close — the same handshake the reaction view uses.
+    if (s.refinePrevDeform === null && s.deformScale !== 0) {
+      set({ refinePrevDeform: s.deformScale });
+      s.setDeformScale(0);
+    }
+    set({
+      refineOffer: null,
+      refine: {
+        at: point,
+        screen,
+        // Keep the card wherever it was last dragged to this session: reopening
+        // it at the dock every time undoes the user's arrangement.
+        card: s.refine?.card ?? null,
+        halfCells: REFINE_HALF_CELLS,
+        tier: 4,
+        surface: s.refine?.surface ?? "stl",
+        plan: null,
+        result: null,
+        range: null,
+        resultId: s.activeResultId,
+        field: s.resultField,
+        busy: false,
+        error: null,
+      },
+    });
+    sceneEvents.onRefineHull?.(null);
+    await priceRefineBox(set, get);
+  },
+
+  async setRefineBox(halfCells) {
+    const r = get().refine;
+    if (!r || r.busy) return;
+    const n = Math.round(Math.min(REFINE_HALF_MAX, Math.max(REFINE_HALF_MIN, halfCells)));
+    if (n === r.halfCells) return;
+    // Changing the box invalidates the reading it produced, never silently
+    // leaving old numbers next to a new outline.
+    set({ refine: { ...r, halfCells: n, result: null, range: null, error: null } });
+    sceneEvents.onRefineHull?.(null);
+    await priceRefineBox(set, get);
+  },
+
+  async setRefineTier(tier) {
+    const r = get().refine;
+    if (!r || r.busy || r.tier === tier) return;
+    set({ refine: { ...r, tier, result: null, range: null, error: null } });
+    sceneEvents.onRefineHull?.(null);
+    await priceRefineBox(set, get);
+  },
+
+  async setRefineSurface(surface) {
+    const r = get().refine;
+    if (!r || r.busy || r.surface === surface) return;
+    set({ refine: { ...r, surface } });
+    if (!r.result) return; // nothing drawn yet
+    try {
+      const ov = await fetchRefineOverlay(r.field, surface);
+      sceneEvents.onRefineHull?.(ov.data);
+      const now = get().refine;
+      if (now) {
+        set({
+          refine: {
+            ...now,
+            surface: ov.surface,
+            range: widenToReported(ov.range, now.result, now.field),
+          },
+        });
+      }
+    } catch {
+      sceneEvents.onRefineHull?.(null);
+    }
+  },
+
+  setRefineCardPos(pos) {
+    const r = get().refine;
+    if (r) set({ refine: { ...r, card: pos } });
+  },
+
+  async runRefine() {
+    const s = get();
+    const r = s.refine;
+    if (!r || r.busy || r.plan?.overCap) return;
+    const printed = refinePrintedOpts(s);
+    set({ refine: { ...r, busy: true, error: null } });
+    appendLog(
+      set,
+      `Local refinement at (${r.at.map((v) => v.toFixed(2)).join(", ")}) — ` +
+        `box ±${r.halfCells} cells at h/${r.tier}, ~${(r.plan?.cells ?? 0).toLocaleString()} cells` +
+        (printed ? " — walls resolved + material inherited (2 solves)" : " — solid (1 solve)")
+    );
+    try {
+      const out = await engine.localRefine(
+        r.at,
+        r.halfCells,
+        r.tier,
+        REFINE_CELL_CAP,
+        r.field,
+        printed
+      );
+      // The user may have moved on while it solved.
+      const now = get().refine;
+      if (!now || now.at !== r.at) return;
+      const ov = await fetchRefineOverlay(r.field, r.surface);
+      sceneEvents.onRefineHull?.(ov.data);
+      set({
+        refine: {
+          ...now,
+          busy: false,
+          result: out,
+          surface: ov.surface,
+          range: widenToReported(ov.range, out, r.field),
+        },
+      });
+      const f = out.fields.find((x) => x.kind === refineHeadlineKind(r.field));
+      appendLog(
+        set,
+        `  ${out.solve.iterations} iterations, driver slip ${(100 * out.diag.driverSlip).toFixed(3)} %, ` +
+          `cut faces ${(100 * out.diag.faceStress).toFixed(1)} %` +
+          (out.diag.faceOk ? "" : " — BOX TOO SMALL") +
+          (f
+            ? `; ${f.kind} ${f.value.toPrecision(4)} vs global ${f.global.toPrecision(4)} ` +
+              `(${f.deltaPct >= 0 ? "+" : ""}${f.deltaPct.toFixed(1)} %)`
+            : "")
+      );
+    } catch (err) {
+      const now = get().refine;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (now) set({ refine: { ...now, busy: false, error: msg } });
+      appendLog(set, `  local refinement failed: ${msg}`);
+    }
+  },
+
+  closeRefine() {
+    const s = get();
+    if (!s.refine && !s.refineOffer) return;
+    set({ refine: null, refineOffer: null });
+    // Hand the exaggeration back exactly as it was found.
+    if (s.refinePrevDeform !== null) {
+      const prev = s.refinePrevDeform;
+      set({ refinePrevDeform: null });
+      s.setDeformScale(prev);
+    }
+    sceneEvents.onRefineBox?.(null);
+    sceneEvents.onRefineHull?.(null);
+    void engine.clearRefine().catch(() => {});
   },
 
   async selectResult(id) {
@@ -7995,6 +8380,19 @@ export const useStore = create<AppState>((set, get) => ({
   fitLegend() {
     // Rescale (and pin) the legend to the CURRENT step's data — the shared-scale
     // escape hatch when one load case dwarfs the others.
+    //
+    // With a local refinement on screen, "visible" means THE BOX: the part
+    // around it is ghosted, and fitting to the whole part's range is what leaves
+    // the refinement a flat block of one colour — the range across a few
+    // millimetres is a fraction of the range across the part (§27 dec. 15 keeps
+    // both surfaces on ONE scale, so fitting the box rescales both).
+    const s = get();
+    if (s.refine?.range) {
+      const [lo, hi] = s.refine.range;
+      set({ legendMin: lo, legendMax: hi });
+      sceneEvents.onLegendRange?.(lo, hi);
+      return;
+    }
     const r = currentLegendRange(get());
     if (r) {
       set({ legendMin: r[0], legendMax: r[1] });

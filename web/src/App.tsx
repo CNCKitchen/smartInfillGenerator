@@ -6,6 +6,7 @@ import { TopBar } from "./ui/TopBar";
 import { StepRail } from "./ui/StepRail";
 import { StepPanel } from "./ui/StepPanel";
 import { Inspector, useInspectorPopulated } from "./ui/Inspector";
+import { RefineCard, RefineMenu } from "./ui/RefineCard";
 import { StatusStrip } from "./ui/StatusStrip";
 import { ViewportChips } from "./ui/ViewportChips";
 import { SettingsModal } from "./ui/Settings";
@@ -133,6 +134,8 @@ export function App() {
           </button>
         )}
         <Inspector />
+        <RefineCard />
+        <RefineMenu />
       </div>
       <StatusStrip />
       <SettingsModal />

@@ -374,6 +374,47 @@ pub fn classify_cells(
     bottom_mm: f64,
     composite: bool,
 ) -> SkinSplit {
+    classify_cells_open(grid, wall_mm, top_mm, bottom_mm, composite, CLOSED)
+}
+
+/// Which of the six grid faces are artificial cuts, in the order
+/// `[-x, +x, -y, +y, -z, +z]`. See [`classify_cells_open`].
+pub type OpenFaces = [bool; 6];
+
+/// Every face is a real part boundary — the shipping path.
+pub const CLOSED: OpenFaces = [false; 6];
+
+/// [`classify_cells`] on a grid some of whose faces are an artificial cut
+/// rather than the end of the part — the sub-box of a local refinement
+/// (DESIGN §27).
+///
+/// The classifier reads "outside the grid" as void, so across an artificial cut
+/// face it would grow a wall band and a top/bottom shell: a solid skin straight
+/// through the middle of the part, exactly where the driving displacements are
+/// imposed. A face marked open is assumed to have material continuing past it —
+/// no lateral band is seeded from it, and a vertical solid run reaching an open
+/// z end gets no shell there.
+///
+/// The flags are PER FACE and must be, because a refinement box is clamped to
+/// the analysis grid: a box at the bottom of the part shares the grid's own
+/// z = 0 plane, which is where `voxelize` snaps the part's bottom face. Marking
+/// that face open would delete the part's real bottom shells — the printed
+/// layers flush on the build plate — from the material the submodel solves
+/// with. Where an open face is genuinely outside the part no solid cell touches
+/// it and the flag has no effect either way.
+///
+/// The grid's extent must BE the box: pass the unpadded sub grid, because
+/// multigrid padding appends void cells on the high side and a run would then
+/// stop short of the open face (fake shell) while the padding itself reads as
+/// void next to the last real column (fake wall).
+pub fn classify_cells_open(
+    grid: &VoxelGrid,
+    wall_mm: f64,
+    top_mm: f64,
+    bottom_mm: f64,
+    composite: bool,
+    open: OpenFaces,
+) -> SkinSplit {
     let (nx, ny, nz) = (grid.nx, grid.ny, grid.nz);
     let h = grid.h;
     let t_wall = if composite { wall_mm / h } else { (wall_mm / h).round().max(1.0) };
@@ -398,7 +439,18 @@ pub fn classify_cells(
                 let void_at = |dx: i64, dy: i64| -> bool {
                     let (x, y) = (cx as i64 + dx, cy as i64 + dy);
                     if x < 0 || y < 0 || x >= nx as i64 || y >= ny as i64 {
-                        return true; // outside the grid counts as void
+                        // Outside the grid counts as void — unless THAT face is
+                        // an artificial cut and the part continues past it.
+                        let face = if x < 0 {
+                            0
+                        } else if x >= nx as i64 {
+                            1
+                        } else if y < 0 {
+                            2
+                        } else {
+                            3
+                        };
+                        return !open[face];
                     }
                     grid.scale[base + (y as usize) * nx + x as usize] <= 0.0
                 };
@@ -476,10 +528,15 @@ pub fn classify_cells(
                         z += 1;
                     }
                     let z1 = z - 1;
+                    // A run that reaches an OPEN grid end is cut, not capped:
+                    // the part continues past it and there is no shell there.
+                    let cap_top = !(open[5] && z1 + 1 == nz);
+                    let cap_bot = !(open[4] && z0 == 0);
                     for zz in z0..=z1 {
                         let dt = (z1 - zz) as f64; // cells below the run's top
                         let db = (zz - z0) as f64;
-                        let f = (t_top - dt).clamp(0.0, 1.0) + (t_bot - db).clamp(0.0, 1.0);
+                        let f = if cap_top { (t_top - dt).clamp(0.0, 1.0) } else { 0.0 }
+                            + if cap_bot { (t_bot - db).clamp(0.0, 1.0) } else { 0.0 };
                         f_vert[at(zz)] = f.min(1.0) as f32;
                     }
                 }

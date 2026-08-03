@@ -72,6 +72,38 @@ impl VoxelGrid {
             lo[1] - 0.5 * (ny as f64 * h - (hi[1] - lo[1])),
             lo[2],
         ];
+        Self::voxelize_extent(mesh, h, origin, nx, ny, nz)
+    }
+
+    /// Voxelize the part inside an EXPLICIT world box — the sub-grid of a local
+    /// refinement (DESIGN §27). Same `WindingBvh` inside-test, same 3×3×3
+    /// occupancy supersampling, same `BOUNDARY_FLOOR` solid rule as
+    /// [`voxelize`]; only the extent differs. Any drift from that convention
+    /// and the refinement stops being comparable to the global solve it is
+    /// driven by, which is the whole point of the delta it reports.
+    ///
+    /// The caller owns alignment: pass `lo`/`hi` on the global grid's own cell
+    /// boundaries and an `h` that divides the global `h`, and every sub-cell
+    /// nests exactly inside one parent cell (which is what makes the
+    /// inherit-eps mapping in [`crate::submodel`] exact). Cell counts are
+    /// ROUNDED, not ceiled, so an exactly-nesting box stays exact.
+    ///
+    /// Note the winding number is a global quantity — the whole mesh is built
+    /// into the BVH, not just the triangles near the box.
+    pub fn voxelize_in_box(mesh: &TriMesh, h: f64, lo: [f64; 3], hi: [f64; 3]) -> Self {
+        let n = |d: usize| ((((hi[d] - lo[d]) / h).round()) as i64).max(1) as usize;
+        Self::voxelize_extent(mesh, h, lo, n(0), n(1), n(2))
+    }
+
+    /// The shared voxelization kernel: everything after the extent is decided.
+    fn voxelize_extent(
+        mesh: &TriMesh,
+        h: f64,
+        origin: [f64; 3],
+        nx: usize,
+        ny: usize,
+        nz: usize,
+    ) -> Self {
         let bvh = WindingBvh::build(mesh);
         let mut scale = vec![0f32; nx * ny * nz];
         let (onx, ony) = (nx, ny);

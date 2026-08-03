@@ -484,10 +484,27 @@ pub struct SurfaceBand {
 ///
 /// `None` when nothing is solid.
 pub fn surface_band(grid: &VoxelGrid, raw: &[f32], recovered: &[f32]) -> Option<SurfaceBand> {
+    surface_band_where(grid, raw, recovered, &[])
+}
+
+/// [`surface_band`] restricted to the cells a caller is allowed to read.
+///
+/// A local refinement (DESIGN §27 dec. 12) may not take its peak from the shell
+/// of cells next to its driven faces, nor from a re-applied support's
+/// singularity, so its band has to be measured over the same scored set as its
+/// peak — otherwise the number and its uncertainty describe different cells.
+/// An EMPTY mask means "every solid cell", which is [`surface_band`] exactly.
+pub fn surface_band_where(
+    grid: &VoxelGrid,
+    raw: &[f32],
+    recovered: &[f32],
+    keep: &[bool],
+) -> Option<SurfaceBand> {
     let (nx, ny) = (grid.nx, grid.ny);
+    let scored = |ci: usize| keep.is_empty() || keep[ci];
     let mut best: Option<(f64, usize)> = None;
     for (ci, (&v, &s)) in recovered.iter().zip(&grid.scale).enumerate() {
-        if s <= 0.0 || !v.is_finite() {
+        if s <= 0.0 || !v.is_finite() || !scored(ci) {
             continue;
         }
         let v = v as f64;
@@ -500,8 +517,7 @@ pub fn surface_band(grid: &VoxelGrid, raw: &[f32], recovered: &[f32]) -> Option<
     // physical quantity, not the opposite end of the range.
     let mut bound = peak;
     for (cj, (&v, &s)) in raw.iter().zip(&grid.scale).enumerate() {
-        let _ = cj;
-        if s <= 0.0 || !v.is_finite() {
+        if s <= 0.0 || !v.is_finite() || !scored(cj) {
             continue;
         }
         let v = v as f64;

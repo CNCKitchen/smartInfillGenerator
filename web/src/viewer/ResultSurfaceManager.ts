@@ -327,6 +327,29 @@ export class ResultSurfaceManager {
     }
   }
 
+  /** Ghost the voxel-result surface the way the STL ghosts (DESIGN §27
+   *  dec. 15). Without this, turning on the analysis-voxel surface while a
+   *  local refinement is drawn puts the WHOLE part's voxel hull, opaque, over
+   *  the box — so the refined cells are invisible among all the others. */
+  setVoxResGhost(on: boolean) {
+    const vr = this.voxRes;
+    if (!vr) return;
+    for (const c of vr.group.children) {
+      const m = (c as THREE.Mesh).material as THREE.Material | undefined;
+      if (!m || !(m as THREE.MeshStandardMaterial).isMaterial) continue;
+      if (c instanceof THREE.LineSegments) {
+        // The cell edges are the noisiest part of the hull; drop them entirely
+        // rather than ghosting them into a grey haze over the refinement.
+        c.visible = !on;
+        continue;
+      }
+      m.transparent = on;
+      m.opacity = on ? 0.15 : 1;
+      m.depthWrite = !on;
+      m.needsUpdate = true;
+    }
+  }
+
   /** Switch the deformed view between the smooth STL and the voxel hull.
    *  Returns false when unchanged (the facade skips the refresh). */
   setResultSurface(surface: "stl" | "voxel"): boolean {

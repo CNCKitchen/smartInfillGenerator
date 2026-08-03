@@ -3,10 +3,21 @@
 
 # Feature resolution & submodeling — implementation plan
 
-**Status (2026-08-02):** investigation finished, nothing user-facing built.
+**Status (2026-08-02):** investigation finished; **Phase 2 is now built and
+shipped as Local refinement (DESIGN §27) — see the note below. Phase 1 is not.**
 Branch `feat/surface-stress-accuracy`, unpushed, merged with the read-back
 fixes from `stress-readback-fixes`. All evidence below is reproducible from
 `crates/filasim-core/tests/surfstress.rs` (Tier 7) and `bin/kirschbench`.
+
+> **BUILT 2026-08-02.** The workflow integration was interviewed, settled and
+> shipped — **option A, the on-demand probe**, specified and measured in
+> **[DESIGN.md §27 "Local refinement"](../DESIGN.md#27-local-refinement--voxel-submodeling-at-a-picked-point-interview-2026-08-02)**:
+> right-click a result surface → *Refine here*, box re-voxelized at h/2–h/8,
+> driven on its artificial cut faces only, reported on a transient anchored
+> card that changes nothing outside itself. §27 is the source of truth for what
+> gets built; this document stays the source of truth for the evidence, the
+> measured numbers and the pitfalls. Phase 1 (§4 below) was **not** adopted as
+> part of it and remains unbuilt.
 
 This document exists so implementation can start in a fresh session without
 re-deriving any of it. For the measured results in their permanent home see

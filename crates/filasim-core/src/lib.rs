@@ -37,6 +37,7 @@ pub mod solve;
 pub mod strength;
 pub mod spr;
 pub mod stress;
+pub mod submodel;
 pub mod threemf;
 pub mod ti;
 pub mod voxel;

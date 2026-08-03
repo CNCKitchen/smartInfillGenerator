@@ -1643,4 +1643,122 @@ console.log("ok: per-step optimized evaluation (solve_optimized across load step
 }
 console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project round-trip)");
 
+// ---- DESIGN §27: local refinement through the real wasm bundle ----
+//
+// The Rust tests cover the physics; what this covers is the API surface the
+// browser actually calls — plan, run, hull, field, clear — plus the two rules
+// that are easy to regress from the JS side: the box is priced BEFORE anything
+// is voxelized, and an over-cap request is refused rather than attempted.
+{
+  const m = new Model(boxStl([0, 0, 0], [40, 6, 6]), "refine beam");
+  const sel = patchSelector(m);
+  m.set_material(2400, 0.35, 1.24, 50, 35);
+  m.set_resolution(60000);
+  m.add_fixed(sel(0, "min"));
+  m.add_force(sel(0, "max"), 0, 0, -20);
+  const st = JSON.parse(m.solve());
+  assert(st.converged, "refinement driver solve converged");
+
+  // The mid-span TOP SURFACE of the beam — where a user actually right-clicks,
+  // and the case the drawn overlay has to handle: the box straddles the skin.
+  const bb = Array.from(m.bbox());
+  const at = [0.5 * (bb[0] + bb[3]), 0.5 * (bb[1] + bb[4]), bb[5] - 0.05];
+
+  const plan = JSON.parse(m.refine_plan(at[0], at[1], at[2], 6, 4, 8_000_000));
+  assert(plan.cells > 0 && plan.h > 0, `box priced without voxelizing (${plan.cells} cells)`);
+  assert(plan.overCap === false, "a default box is under the cell cap");
+  for (let d = 0; d < 3; d++) {
+    assert(plan.hi[d] > plan.lo[d] && at[d] >= plan.lo[d] - 1e-9 && at[d] <= plan.hi[d] + 1e-9,
+      `box axis ${d} contains the picked point`);
+  }
+  // The cap is a refusal, not a silent downgrade (§27 dec. 4).
+  const tiny = JSON.parse(m.refine_plan(at[0], at[1], at[2], 32, 8, 1000));
+  assert(tiny.overCap === true, "an over-cap box reports overCap instead of shrinking itself");
+  let refused = false;
+  try { m.local_refine(JSON.stringify({ x: at[0], y: at[1], z: at[2], halfCells: 32, refine: 8, cellCap: 1000, kind: "s1", printed: null })); }
+  catch { refused = true; }
+  assert(refused, "an over-cap refinement is refused, not attempted");
+
+  const out = JSON.parse(m.local_refine(JSON.stringify({
+    x: at[0], y: at[1], z: at[2], halfCells: 6, refine: 4, cellCap: 8_000_000,
+    kind: "s1", printed: null,
+  })));
+  assert(out.diag.drivenNodes > 0, `cut faces carry driving data (${out.diag.drivenNodes} nodes)`);
+  // The driver landing is the single most load-bearing check: it says the
+  // interpolation and the penalty stiffness are both right.
+  assert(out.diag.driverSlip < 5e-3,
+    `driven faces settle on the interpolated global field (slip ${out.diag.driverSlip.toExponential(2)})`);
+  assert(out.attribution === null, "a solid model runs ONE material mode (no attribution split)");
+  const s1 = out.fields.find((f) => f.kind === "s1");
+  assert(s1 && Number.isFinite(s1.value) && Number.isFinite(s1.global),
+    "sigma1 reported with its global counterpart");
+  assert(out.fields.some((f) => f.kind === "sf") && out.fields.some((f) => f.kind === "vm"),
+    "all three reported quantities present (s1, vm, sf)");
+  assert(out.diag.scoredCells > 0 && out.diag.excludedCells > 0,
+    `the driven-face shell is excluded from scoring (${out.diag.excludedCells} cells)`);
+
+  const hull = m.refine_hull();
+  const pos = hull[0];
+  assert(pos.length > 0 && pos.length % 9 === 0, "refined hull is a triangle soup");
+  assert(hull[2].length === pos.length && hull[3].length === hull[1].length,
+    "the hull carries a displacement per vertex, so it deflects with the part");
+  const vals = m.refine_field("s1");
+  assert(vals.length * 3 === pos.length, "refined hull carries one field value per vertex");
+  const hullDrawn = vals.filter((v) => Number.isFinite(v));
+  assert(hullDrawn.length > 0 && hullDrawn.length < vals.length,
+    `hull blanks the excluded shell and colours the rest (${hullDrawn.length} of ${vals.length})`);
+
+  // The part surface clipped to the box: same field, drawn on the CAD surface.
+  const surf = m.refine_surface("s1");
+  const [spos, svals, sdisp] = [surf[0], surf[1], surf[2]];
+  assert(spos.length > 0 && spos.length % 9 === 0, "clipped part surface is a triangle soup");
+  assert(svals.length * 3 === spos.length && sdisp.length === spos.length,
+    "clipped surface carries one value and one displacement per vertex");
+  // §27 dec. 12: cells the reading excludes come back NaN (drawn mask grey), so
+  // the picture shows exactly the cells the number is allowed to come from.
+  const drawn = svals.filter((v) => Number.isFinite(v));
+  assert(drawn.length > 0, "the clipped surface has scored cells to draw");
+  assert(drawn.length < svals.length,
+    `the excluded shell is blanked, not coloured (${svals.length - drawn.length} masked vertices)`);
+  // The consistency invariant: what is DRAWN can never exceed what is REPORTED.
+  // Both come from the same scored cells; the picture is those cells averaged to
+  // the nodes, which only ever shaves the peak. If this inverts, the legend and
+  // the card are reading different fields.
+  const s1r = out.fields.find((f) => f.kind === "s1");
+  const drawnMax = drawn.reduce((a, b) => Math.max(a, b), -Infinity);
+  assert(drawnMax <= s1r.value * (1 + 1e-4),
+    `the drawn peak (${drawnMax.toFixed(3)}) sits at or below the reported one (${s1r.value.toFixed(3)})`);
+  // Clipped, not selected: every vertex is inside the box (half a cell of slack
+  // for the interpolation the clip does at the faces).
+  const slack = 1e-4 * Math.max(1, plan.h);
+  let outside = 0;
+  for (let i = 0; i < spos.length; i += 3) {
+    for (let d = 0; d < 3; d++) {
+      if (spos[i + d] < plan.lo[d] - slack || spos[i + d] > plan.hi[d] + slack) outside++;
+    }
+  }
+  assert(outside === 0, `the drawn surface stays inside the box (${outside} stray coords)`);
+  // A box wholly INSIDE the part has no skin to paint — refused here, and the
+  // front end falls back to the voxel hull rather than showing nothing.
+  const deep = JSON.parse(m.local_refine(JSON.stringify({
+    x: at[0], y: at[1], z: 0.5 * (bb[2] + bb[5]), halfCells: 3, refine: 2,
+    cellCap: 8_000_000, kind: "s1", printed: null,
+  })));
+  assert(deep.diag.drivenNodes > 0, "an interior box is driven on all six faces");
+  let noSkin = false;
+  try { m.refine_surface("s1"); } catch { noSkin = true; }
+  assert(noSkin, "an interior box reports no part surface instead of drawing an empty one");
+  assert(m.refine_hull()[0].length > 0, "…and its voxel hull is still there to fall back on");
+
+  m.clear_refine();
+  let gone = false;
+  try { m.refine_hull(); } catch { gone = true; }
+  assert(gone, "clear_refine drops the reading");
+  let goneSurf = false;
+  try { m.refine_surface("s1"); } catch { goneSurf = true; }
+  assert(goneSurf, "clear_refine drops the surface overlay too");
+  m.free();
+}
+console.log("ok: local refinement (DESIGN §27) through the wasm API");
+
 console.log("\nALL SMOKE TESTS PASSED");

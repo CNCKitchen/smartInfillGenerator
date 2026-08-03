@@ -171,6 +171,34 @@ export interface EngineRequests {
   criterionSf: { measure: "material" | "layer" | "both" };
   /** Support reactions of the live analysis solution (read-only). */
   reactionForces: Empty;
+  /** Local refinement (DESIGN §27): price a box without voxelizing anything. */
+  refinePlan: {
+    x: number;
+    y: number;
+    z: number;
+    halfCells: number;
+    refine: number;
+    cellCap: number;
+  };
+  /** Local refinement: voxelize the box, drive its artificial cut faces from
+   *  the live solution and solve it — twice on a printed model (walls resolved
+   *  + parent material inherited), once on a solid one. `printed` null = a
+   *  solid (CAD-ideal) result. */
+  localRefine: {
+    x: number;
+    y: number;
+    z: number;
+    halfCells: number;
+    refine: number;
+    cellCap: number;
+    /** The field the viewport is showing — picks the headline quantity. */
+    kind: string;
+    printed: PrintedOptions | null;
+  };
+  /** The refined box drawn in place: either its own voxel hull or the part
+   *  surface clipped to the box, both carrying the refined field. */
+  refineOverlay: { kind: string; surface: RefineSurface };
+  clearRefine: Empty;
 }
 
 export type Op = keyof EngineRequests;
@@ -296,6 +324,94 @@ export interface EngineResponses {
   settingsSweep: SettingsSweepResult;
   criterionSf: CriterionSfResult;
   reactionForces: (ReactionForce | null)[];
+  refinePlan: RefinePlan;
+  localRefine: RefineResult;
+  refineOverlay: RefineOverlay;
+  clearRefine: void;
+}
+
+/** Which surface a refinement is drawn on (§27 dec. 15). `stl` is the part's
+ *  own CAD surface clipped to the box — what the feature is read off; `voxel`
+ *  is the sub grid's hull, which shows the mesh the number came from. */
+export type RefineSurface = "stl" | "voxel";
+
+/** `refineOverlay`: the box drawn in place. `edges` is empty for the part
+ *  surface (there are no cell edges to draw). Displacements ride along so the
+ *  overlay deflects with the deformed view instead of hanging at rest. */
+export interface RefineOverlay {
+  positions: Float32Array;
+  edges: Float32Array;
+  values: Float32Array;
+  displacements: Float32Array;
+  edgeDisplacements: Float32Array;
+}
+
+/** `refinePlan`: what a box would cost, before anything is voxelized. */
+export interface RefinePlan {
+  lo: [number, number, number];
+  hi: [number, number, number];
+  /** Sub cell size (mm). */
+  h: number;
+  cells: number;
+  overCap: boolean;
+  cellCap: number;
+}
+
+/** One quantity the refinement reports (DESIGN §27 dec. 13). */
+export interface RefineField {
+  /** "s1" | "vm" | "sf". */
+  kind: string;
+  /** The refined extreme over the SCORED cells — max for a stress, min for SF. */
+  value: number;
+  /** The global's reading of the same quantity over the same box. */
+  global: number;
+  deltaPct: number;
+  /** Un-recovered (conservative) extreme; null for the safety factor. */
+  bound: number | null;
+  band: number | null;
+  /** "resolved" | "marginal" | "unresolved"; null for the safety factor. */
+  quality: string | null;
+  /** Is the extreme cell wall/skin, or infill? A peak inside infill is a
+   *  homogenized-continuum value at a scale far below the infill's own period
+   *  (§27 dec. 7) — real material it is not. */
+  inWall: boolean;
+  at: { x: number; y: number; z: number };
+}
+
+/** `localRefine`: the card's whole payload. */
+export interface RefineResult {
+  box: { lo: [number, number, number]; hi: [number, number, number]; h: number; cells: number };
+  fields: RefineField[];
+  headline: { refined: number; global: number } | null;
+  /** Null on a solid model, where both material modes coincide. */
+  attribution: {
+    inherit: number;
+    /** What resolution alone accounts for (inherit vs global). */
+    resolutionPct: number;
+    /** What resolving the wall added on top (re-derive vs inherit). */
+    wallPct: number;
+    /** The two runs disagree by more than twice the correction — the box is
+     *  too small and the cut faces sit in material the driver never saw. */
+    disagree: boolean;
+  } | null;
+  diag: {
+    drivenNodes: number;
+    undrivenNodes: number;
+    /** max|u_sub − u_driver| over the driven nodes, relative. ~0 = the driver
+     *  landed; this is where `|u|` shows up, since it is an INPUT here. */
+    driverSlip: number;
+    /** Relative stress disagreement in the shell just inside the driven faces. */
+    faceStress: number;
+    faceOk: boolean;
+    excludedCells: number;
+    scoredCells: number;
+    /** The peak sits within a few cells of a box face — the concentration may
+     *  extend outside the box. */
+    peakNearFace: boolean;
+  };
+  solve: { iterations: number; converged: boolean };
+  surfaceRecovery: boolean;
+  faceDisagreeLimit: number;
 }
 
 /** One support's reaction (`reactionForces`), in `setBcs` push order — `null`

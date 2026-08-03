@@ -549,6 +549,70 @@ self.onmessage = async (ev: MessageEvent<EngineWorkerRequest>) => {
         reply(msg, JSON.parse(requireModel().reaction_forces()));
         return;
       }
+      // DESIGN §27 — local refinement. `refinePlan` is free (no voxelization),
+      // so the card can price a box live while the slider moves.
+      case "refinePlan": {
+        reply(
+          msg,
+          JSON.parse(
+            requireModel().refine_plan(msg.x, msg.y, msg.z, msg.halfCells, msg.refine, msg.cellCap)
+          )
+        );
+        return;
+      }
+      case "localRefine": {
+        const m = requireModel();
+        reply(
+          msg,
+          JSON.parse(
+            m.local_refine(
+              JSON.stringify({
+                x: msg.x,
+                y: msg.y,
+                z: msg.z,
+                halfCells: msg.halfCells,
+                refine: msg.refine,
+                cellCap: msg.cellCap,
+                kind: msg.kind,
+                printed: msg.printed,
+              })
+            )
+          )
+        );
+        return;
+      }
+      case "refineOverlay": {
+        const m = requireModel();
+        type F32 = Float32Array<ArrayBufferLike>;
+        let positions: F32;
+        // Distinct buffers: the same one may not appear twice in a transfer list.
+        let edges: F32 = new Float32Array(0);
+        let values: F32;
+        let displacements: F32;
+        let edgeDisplacements: F32 = new Float32Array(0);
+        if (msg.surface === "voxel") {
+          const arr = m.refine_hull();
+          positions = arr[0] as Float32Array;
+          edges = arr[1] as Float32Array;
+          displacements = arr[2] as Float32Array;
+          edgeDisplacements = arr[3] as Float32Array;
+          values = m.refine_field(msg.kind);
+        } else {
+          const arr = m.refine_surface(msg.kind);
+          positions = arr[0] as Float32Array;
+          values = arr[1] as Float32Array;
+          displacements = arr[2] as Float32Array;
+        }
+        reply(
+          msg,
+          { positions, edges, values, displacements, edgeDisplacements },
+          [positions, edges, values, displacements, edgeDisplacements].map((a) => a.buffer)
+        );
+        return;
+      }
+      case "clearRefine":
+        requireModel().clear_refine();
+        break;
       case "peelField": {
         const values = requireModel().peel_field(msg.kind);
         reply(msg, values, [values.buffer]);

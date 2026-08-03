@@ -15,6 +15,10 @@ import type {
   CriterionSfResult,
   OrientationSweepResult,
   ReactionForce,
+  RefineOverlay,
+  RefinePlan,
+  RefineResult,
+  RefineSurface,
   SectionVolume,
   SettingsSweepOptions,
   SettingsSweepProgress,
@@ -456,6 +460,60 @@ export class EngineClient {
    *  (`null` entries are loads). Read-only — no solve, nothing invalidated. */
   reactionForces(): Promise<(ReactionForce | null)[]> {
     return this.call({ op: "reactionForces" });
+  }
+
+  /** DESIGN §27 — what a refinement box would cost. No voxelization, no solve,
+   *  so the card can re-price live while the size slider moves. */
+  refinePlan(
+    at: [number, number, number],
+    halfCells: number,
+    refine: number,
+    cellCap: number
+  ): Promise<RefinePlan> {
+    return this.call({
+      op: "refinePlan",
+      x: at[0],
+      y: at[1],
+      z: at[2],
+      halfCells,
+      refine,
+      cellCap,
+    });
+  }
+
+  /** DESIGN §27 — run the refinement. Long: two solves on a grid that is
+   *  routinely bigger than the global one, so it goes through the same cancel
+   *  buffer as every other solve. */
+  localRefine(
+    at: [number, number, number],
+    halfCells: number,
+    refine: number,
+    cellCap: number,
+    kind: string,
+    printed: PrintedOptions | null
+  ): Promise<RefineResult> {
+    return this.call({
+      op: "localRefine",
+      x: at[0],
+      y: at[1],
+      z: at[2],
+      halfCells,
+      refine,
+      cellCap,
+      kind,
+      printed,
+    });
+  }
+
+  /** The refined box drawn in place — the part surface clipped to the box, or
+   *  the sub grid's own voxel hull — with its field and its displacements. */
+  refineOverlay(kind: string, surface: RefineSurface): Promise<RefineOverlay> {
+    return this.call({ op: "refineOverlay", kind, surface });
+  }
+
+  /** Drop the live refinement (§27 dec. 16 — any input change clears it). */
+  clearRefine(): Promise<void> {
+    return this.call({ op: "clearRefine" });
   }
 
   /** Volumetric section payload (nodal field over the full solution grid +

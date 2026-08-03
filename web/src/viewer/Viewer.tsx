@@ -4,7 +4,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { SceneManager } from "./SceneManager";
-import { sceneEvents, useStore, resultStale, type ResultEntry, type ProvVal } from "../store";
+import {
+  sceneEvents,
+  useStore,
+  refinableResult,
+  resultStale,
+  type ResultEntry,
+  type ProvVal,
+} from "../store";
 import { RESULT_FIELDS } from "../types";
 import { cssBands, cssGradient, jet, ramp } from "./colormaps";
 import {
@@ -128,6 +135,11 @@ export function Viewer() {
     sceneEvents.onScalarField = (v, flip, signed, range) =>
       scene.setScalarField(v, flip ?? false, signed ?? false, range ?? null);
     sceneEvents.onSectionVolume = (data) => scene.setSectionVolume(data);
+    // DESIGN §27 — local refinement: the box outline, the refined hull, and the
+    // right-click pick that starts one.
+    sceneEvents.onRefineBox = (lo, hi) => scene.setRefineBox(lo, hi);
+    sceneEvents.onRefineHull = (d) => scene.setRefineHull(d);
+    sceneEvents.onRefinePickHandler = (fn) => scene.setRefinePickHandler(fn);
     sceneEvents.onReactionForces = (items) => scene.setReactionForces(items);
     sceneEvents.onDispComponent = (comp) => scene.setDispComponent(comp);
     sceneEvents.onVoxelResult = (p, d, e, ed) => scene.setVoxelResult(p, d, e, ed);
@@ -198,6 +210,37 @@ export function Viewer() {
     }
     scene.setProbeFormatter(fmt);
   }, [viewMode, resultField, meshDensity]);
+
+  // DESIGN §27 — "Refine here" is offered only while a refinable result is on
+  // screen (As-printed / Solid, a stress or SF field, not stale, not the
+  // envelope). Installing the handler conditionally is also what keeps the
+  // brush/erase right-click from ever colliding with it.
+  const canRefine = useStore(refinableResult);
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    if (canRefine) {
+      scene.setRefinePickHandler(({ point, clientX, clientY }) => {
+        // Offer, don't start: taking the offer zeroes the exaggeration first,
+        // and that must not happen on a stray right-click.
+        useStore.getState().offerRefine(point, { x: clientX, y: clientY });
+      });
+    } else {
+      scene.setRefinePickHandler(null);
+      useStore.getState().closeRefine();
+    }
+  }, [canRefine]);
+
+  // A refinement is a reading of ONE result through ONE field (§27 dec. 16):
+  // switching either drops it rather than leaving numbers that describe
+  // something no longer on screen.
+  const activeResultId = useStore((s) => s.activeResultId);
+  useEffect(() => {
+    const r = useStore.getState().refine;
+    if (r && (r.resultId !== activeResultId || r.field !== resultField)) {
+      useStore.getState().closeRefine();
+    }
+  }, [activeResultId, resultField]);
 
   // Drag & drop is handled window-wide in App (overlays above the canvas
   // would otherwise swallow drops).
@@ -372,6 +415,8 @@ function Legend() {
   const legendMax = useStore((s) => s.legendMax);
   const setLegendRange = useStore((s) => s.setLegendRange);
   const fitLegend = useStore((s) => s.fitLegend);
+  /** A refinement with something drawn: "fit" then means the box (§27 dec. 15). */
+  const refineOn = useStore((s) => s.refine?.range != null);
   const bandedContour = useStore((s) => s.bandedContour);
   const toggleBandedContour = useStore((s) => s.toggleBandedContour);
   const bandCount = useStore((s) => s.bandCount);
@@ -541,13 +586,17 @@ function Legend() {
             />
           </div>
         </div>
-        {(multiStep || overridden) && (
+        {(multiStep || overridden || refineOn) && (
           <button
             className="legendreset"
             onClick={() => fitLegend()}
-            title="Rescale the color range to fit what's visible now. Otherwise the scale holds fixed across load steps so they compare directly."
+            title={
+              refineOn
+                ? "Rescale the color range to the REFINED BOX. The part around it is ghosted, and its range is far wider — both surfaces share one scale (§27), so this rescales them together."
+                : "Rescale the color range to fit what's visible now. Otherwise the scale holds fixed across load steps so they compare directly."
+            }
           >
-            ⤢ fit to visible
+            ⤢ fit to {refineOn ? "the box" : "visible"}
           </button>
         )}
         {bandedContour && (

@@ -1925,3 +1925,153 @@ subspace after a mode crossing.
 *Caveat carried through to the UI: this is an undamped free-vibration estimate of
 the analyzed geometry. It is a design aid; validate anything load-bearing against
 a measurement or FEA.*
+
+## 27. Local refinement — voxel submodeling at a picked point (interview 2026-08-02)
+
+**Problem.** The cell size is set by the print (extrusion width, layer height),
+not by stress accuracy. At 1–2 cells per feature radius the peak σ₁ reads
+25–47 % low, so a 1 mm fillet is rendered as a stress *reducer* and the safety
+factor is overstated by up to 1.9× — with nothing on screen saying so. Global
+refinement is not available (the cell size is coupled to the print model, and
+16 cells/radius on the reference bar would need ~35 M cells). Voxel submodeling
+reaches the same resolution for a fraction of that and is measured working:
+`submodel h=0.0625` from a `h=0.25` driver lands at −9.5 … +1.2 % vs Ansys for
+1.05 M + 6.2 M cells. Evidence, measurements and the pitfalls list live in
+[docs/feature-resolution-and-submodeling.md](docs/feature-resolution-and-submodeling.md);
+this section records only what was decided for the product.
+
+**Solution shape — the plan doc's option A, "the probe".** Right-click a point
+on a result surface → **Refine here**. A box is re-voxelized around that point
+at h/2, h/4 or h/8, driven by the global solution's displacements interpolated
+onto its *artificial* cut faces only, solved, and read back through the same
+path as the global. The answer appears as a floating card anchored to the point
+plus the refined voxel hull drawn in place. It is a **transient reading**: one
+at a time, session-only, and it changes nothing outside its own card.
+
+### 27.1 Decisions
+
+| # | Topic | Decision |
+|---|-------|----------|
+| 1 | Scope | **As-printed + Solid results only**, and only while a stress/SF field is displayed. Optimized/Uniform are excluded (density field is a solve output, and Part Topo masks the shape); modal and buildsim are excluded outright. The menu item is present-but-disabled elsewhere, with the reason. |
+| 2 | Entry | **Right-click on the coloured surface → "Refine here"** (canvas `contextmenu` is already `preventDefault`ed, so the gesture is free). Deliberately NOT another modifier gesture — Ctrl-click / Shift-drag / Alt-drag are taken by the callout annotations. The name **"probe" is taken** by the hover value readout (`SceneManager.updateProbe`); this feature is **Local refinement** everywhere in the UI. **Amended 2026-08-03**: the right-click opens a one-item **context menu**, and taking it is what starts the refinement. The menu is not decoration — accepting it **drops the displacement exaggeration to 0** (snapshotted and restored on close, the same handshake `reactionPrevDeform` uses), and that must not happen on a stray right-click. It has to happen at all because the pick is re-projected onto the UNDEFORMED geometry — the analysis grid, the box and the sub grid all live there — so on an exaggerated part the box would be drawn detached from the surface that was clicked. |
+| 3 | Box | Axis-aligned in grid space, centred **exactly on the clicked cell** — no snapping to a nearby peak, because a box that silently moves reports a location the user didn't choose. Half-width ±N global cells (default **N = 8**, the conservative end of the plan doc's ±1.5×/±3× rule for an unknown driver), adjusted by **slider and mouse wheel** over the box, redrawn live. Clipped to the grid extent. |
+| 4 | Tier | Picker **h/2 · h/4 · h/8, default h/4**, with a live cell-count estimate on the card. Over the cap → the Run button is disabled and names the two fixes ("Est. 14.2 M cells — over the limit. Drop to h/4 or shrink the box."). **The cap is measured, not guessed**: take the per-cell footprint of the sub grid + its MG hierarchy during the build and set the limit from it. Never auto-drop a tier — two refinements on one part must be comparable. |
+| 5 | Sub-cell material | **Two runs per refinement.** (a) *Inherit* — each sub-cell takes its parent global cell's material with the parent's occupancy stripped and its own applied: `eps_sub = material_factor(parent) · occ_sub`, per field under TI. Same physical model, finer mesh — the driver stays consistent at the cut faces, so this run is the defensible one. (b) *Re-derive* — recompute the skin band, `skin_frac`, design cells and TI weights on the sub grid from the live `PrintedOpts`, so a wall that was one smeared `skin_frac` cell becomes ~4 resolved cells of real solid. **On Solid results the two collapse to one** (no walls, no infill) and only one solve runs. **Amended 2026-08-03**: which of the box's six faces the re-derive classifier treats as an artificial cut is **decided per face**, not globally. A box is clipped to the analysis grid, and the grid's −z plane is where `voxelize` snaps the part's bottom face — so a box anywhere near the bottom of the part shares it. Treating that as a cut deleted the part's real **bottom shells**, the layers flush on the build plate, from the material the submodel solves with. The classifier also runs on the **unpadded** box grid: multigrid padding appends void cells on the high side, which read as the part ending there (fake shell across the +z cut, fake wall band at +x/+y). |
+| 6 | Headline | **Re-derive is the headline** — the stress in the part as printed, read in genuinely solid material. One attribution line underneath splits the correction ("resolution +28 %, wall structure +11 %") from the inherit run. If the two runs disagree by more than ~2× the correction itself, the card says so: that pattern means the cut faces sit in re-derived material the driver never saw, i.e. the box is too small. |
+| 7 | Peak provenance | The card states whether the peak cell is **skin/wall or infill**. A peak inside an infill region is a homogenized-continuum value at a scale far below the infill's own period — it is not the stress in any printed filament, and must not be quoted as one. |
+| 8 | Driver | Interpolated global displacement on the **artificial cut faces only**: penalty springs `k = SPRING_FACTOR · e0 · h_sub` (300.0, mirroring `attach.rs`) plus equivalent forces `k·u_d`. Trilinear interpolation **skips inactive nodes and renormalises by accumulated weight** (copy the weighting from `SurfaceStress::sigma` in `tests/surfstress.rs`). A box-face node is *artificial* iff material continues outside the box there in the global grid; faces coinciding with the part's own free surface stay free. Constraining a real free surface silently changes the geometry — this is the pitfall that already bit twice. |
+| 9 | BCs inside the box | **Re-applied natively, never replaced by displacement data.** Surface force/pressure/moment are scaled by the **in-box share of the attached area** (applying the full N to a partial surface would silently double the load); fixed/slider/spring/displacement supports are re-attached at the sub `h`; cylindrical supports re-attach with the stored fit axis; body loads (accel, self-weight) come from the sub grid's own `build_vfrac`. **Boxes touching a rigid mount or a remote-mass coupling surface are refused** with a message — both are genuinely global objects (`rigid.rs` condenses a 6-DOF master over the whole grid) and both are rare. |
+| 10 | Load step | **The live step only.** With the envelope pseudo-step selected the menu item is disabled — "pick a load step to refine" — with a one-click switch to the step that is worst at that point. No cost multiplier, no silently-picked step 0. |
+| 11 | Read-back | Identical to the shipping path: `cell_field_cut(Some(cut))` → `recover_surface` → `recover_nodal`. Both raw and recovered are computed (recovery is a post-process, so it is free); the **headline follows whichever convention the global result is currently displaying** so the delta is like-for-like. `surface_band` + `MeshQuality` are always shown, and when quality is not `resolved` the card leads with `bound`, not `peak` — F3 only ever biases downward, which is the unconservative direction. |
+| 12 | Scoring | **Amended 2026-08-03**: the excluded cells are also **greyed in the picture** (NaN → mask row, the idiom §20 dec. 7 already uses). Colouring them put values on screen above anything the card is willing to report, so the image and the number described different cell sets — the invariant `max(drawn) ≤ reported` is now pinned by the smoke test. The reported peak may only come from the box's **interior core**: a 2-cell shell at every driven face is excluded (penalty-spring artifacts), and the §17/§20 BC-singularity exclusion (§20 dec. 5) applies to any re-applied support — a re-attached fixed support concentrates *harder* at h/4, so without this the refinement would reliably "find" its own singularity. Excluded count is reported, as the settings sweep already does. If the scored peak lands within ~3 cells of a driven face the card says "peak near a box face — enlarge or re-place". |
+| 13 | Reported quantities | **σ₁, von Mises and SF**, each with its uncertainty band. **`\|u\|` is not a result** — the box's displacement field is imposed by the driver, so its peak is the global's, interpolated. It appears instead as a **driver-agreement check**: `max \|u_sub − u_global\|` over the driven nodes as a % of local `\|u\|`. Green means the interpolation and penalty stiffness landed; red means one of them is wrong. |
+| 14 | Cut-face agreement | A second diagnostic compares the submodel's stress in a one-cell shell just inside each driven face against the interpolated global stress there. On failure the card **leads with the fix** — "Box too small — the driven faces disagree with the global by 18 %. Enlarge the box." — and the refined value is still shown, greyed and marked provisional. Same posture as the strength-goal infeasibility banner. This diagnostic is also the only guard on the plan doc's §8 untested case (a box cut through a region with its own gradients). |
+| 15 | Presentation | Floating card carrying the numbers, the box slider, the tier picker and both diagnostics. The refinement is drawn **in place inside the box on the GLOBAL legend range** with the surrounding global surface ghosted and the box wireframe visible. One legend, one scale — two surfaces coloured on different ranges in one image is exactly how FEA screenshots get misread. **Amended 2026-08-03**, all three from use: (a) the card **docks at the left edge of the view and drags by its header**, it is not anchored to the point — a panel anchored to the box lands on top of the box, which is the thing being looked at; (b) the overlay is drawn on the **part surface clipped to the box** by default, with the voxel hull one click away — the hull shows the mesh, the part surface shows the part, and the user asked for the part; (c) the overlay **re-reads the legend range on every refresh and deflects with the deformed view** — coloured once at build time it froze on whatever range happened to be current, which is the exact failure dec. 15 exists to prevent, and posed at rest it floated outside the ghosted surface it belongs to. **Also**: the docked card is anchored by its BOTTOM edge so it grows upward as the result fills it in (a top anchor measured before the run overflowed the window afterwards); the **analysis-voxel surface ghosts on the same rule as the STL** (switching the viewport chip to Voxels otherwise put the whole part's hull, opaque, over the box); and **"fit to visible" fits the BOX** while a refinement is drawn — the part around it is ghosted and its range is far wider, which is what left the refinement a flat block of one colour. **One reading, one picture, one probe** (2026-08-03, from four numbers on screen disagreeing): the hover probe and every pin callout **read the refinement** when one is drawn (they were reading the ghosted global field underneath — point at a refined red cell, get the coarse number); the fit range is **widened to contain the reported peak**, because the card reports a CELL extreme over the scored set while the picture shows that field averaged to the nodes, which always shaves the peak and otherwise leaves the headline off the top of its own scale; and the estimate and bound are shown as **one interval** (`85.9 → 98.5 MPa`) with the card saying outright which end to quote, rather than as two rows that read as two competing answers. |
+| 16 | Lifetime | **One at a time**, replaced by the next. Dropped on any input change — result selection, field kind, geometry/pose, mesh resolution, loads, material, print settings, active property set. No persistence, no `.filasim` field, no staleness UI: a refinement is a reading, not a result. |
+| 17 | Authority | **Strictly nothing changes outside the card.** The dock's min SF, the export guard, the §17 SF-target goal and the §20 settings optimizer are all untouched. Wiring an unvalidated correction into a design decision is a separate feature with its own interview. |
+| 18 | Execution | A **second `Model` in the existing engine worker** (new `submodel` op), reusing the cancel + progress SharedArrayBuffers and the MT/COOP context. The two runs go sequentially, so peak memory is the global grid plus one sub grid. Not an in-place grid swap on the live `Model`: a failure mid-way would destroy the session's global result. |
+
+### 27.2 The one piece of new core API
+
+`VoxelGrid::voxelize` takes its bounds from the whole mesh
+([voxel.rs:58](crates/filasim-core/src/voxel.rs#L58)); there is no sub-box
+variant. Add:
+
+```rust
+pub fn voxelize_in_box(mesh: &TriMesh, h: f64, lo: [f64; 3], hi: [f64; 3]) -> Self
+```
+
+Same `WindingBvh` inside-test, same occupancy supersampling, same
+`BOUNDARY_FLOOR` solid rule — **only the extent differs**. Any convention drift
+and the refinement stops being comparable to the global, which is the entire
+point of the delta it reports.
+
+Two more followed, both display-side and both in `filasim-wasm`:
+`clip_tris_to_box` (Sutherland–Hodgman against the six half-spaces, then a
+triangle fan) and `Model::refine_surface`. Clipping rather than selecting whole
+triangles is not fussiness: tessellation has nothing to do with the box, one flat
+CAD face can be two triangles spanning the whole part, and a whole-triangle test
+would show an empty box — or, taking anything that touches, paint refined colour
+far outside the region that was refined. Every output vertex is an original
+vertex or a point on an original edge, so the drawn surface lies exactly on the
+CAD surface it covers.
+
+### 27.3 Validation — measured 2026-08-02
+
+`crates/filasim-core/tests/localrefine.rs` (`--ignored`, ~7 s):
+
+| Test | What it pins | Measured |
+|---|---|---|
+| `shipping_path_stepped_bar_fillet` | The ACTUAL product entry point (`submodel::refine` from a triangle mesh, through `assemble`, the cut-face driver and the scored read-back) on the Ansys-referenced bar. Asserts, in order of what would actually break: the driver LANDS, the cut faces AGREE, and the peak MOVES. | Driver slip **1.3 × 10⁻⁵**, cut-face agreement **13.0 %**. σ₁ at the fillet: global **−43.4 %** vs Ansys → refined **−22.1 %**, from 11 240 driven nodes on a 259 k-cell box. |
+| `printed_walls_match_a_global_fine_solve` | The only available validation of the WALLS-RESOLVED run — the headline number, which has no external reference. A printed bar refined h/4 around a point vs the same bar solved GLOBALLY at h/4 with the same print settings. Also the guard on `classify_cells_open`: with the flag off, the box grows a fake wall across its cut faces and this drifts. | Refinement **29.182** vs global-fine **29.814** → **−2.1 %**. Attribution: walls account for **+0.3 %** over the inherit run. (Was −1.0 % / +1.4 % before the per-face `open` fix of 2026-08-03; this box shares four of its faces with the grid boundary, so it was previously solving without the part's own top and side skin.) |
+| `box_faces_keep_the_parts_own_shells_and_cut_the_rest` | Which box faces are artificial cuts (dec. 5, amended). A printed block clicked on its BOTTOM face: the box runs into the grid floor, so `open = [t,t,t,t,f,t]`, the bottom sub-row must be **all shell** (the part's real bottom layers) and the z ceiling — a genuine cut mid-part — must grow **none**. Runs unignored (0.3 s). | 324 / 324 bottom cells shell; 0 / 324 at the ceiling. |
+| `regbench --check` | The global path is untouched. | **PASS** — every quality metric **+0.000 %**. |
+| `smoke-wasm.mjs` §27 block | The API the browser actually calls — plan / run / hull / surface / field / clear — plus the rules easy to regress from JS: the box is priced BEFORE anything is voxelized, an over-cap request is **refused** rather than silently downgraded, the drawn surface stays **inside** the box (clipped, not selected), and a box wholly inside the part reports "no part surface" so the front end can fall back to the hull. | All pass; driver slip 2.0 × 10⁻⁶, 22 812 shell cells excluded from scoring. |
+
+Three findings, all fixed and all worth keeping in mind:
+
+- **A box face at the grid boundary is not a cut** (found 2026-08-03, from the
+  question "are top/bottom layers used in the submodel?"). The box is clipped to
+  the analysis grid, and `voxelize` snaps the grid's −z plane to the part's own
+  bottom face so the first element row sits flush on the plate — so any box near
+  the bottom of the part *shares that plane*, and a single global `open` flag
+  deleted the part's real bottom shells from it. The same for lateral faces where
+  the part fills its grid exactly. Openness is now decided **per face** from
+  whether `plan`'s clamp hit the grid boundary, and the classifier runs on the
+  **unpadded box grid** — multigrid padding is void cells on the high side, which
+  the classifier reads as the part ending there (fake shell across the +z cut,
+  fake wall band at +x/+y). Cost of the bug: a box at the bottom of a part solved
+  with sparse infill where solid layers are printed.
+
+- **The fine grid sees material the coarse grid dropped.** A sub-cell at the
+  surface can be solid while its parent fell below `BOUNDARY_FLOOR` and was
+  voided — a large part of why refinement helps. Mapping those to `eps = 0` made
+  the solver read their nodes as inactive and pin them to zero, and the driven
+  face silently stopped moving (**driver slip 0.99**). Inherit therefore falls
+  back to the densest parent in the 3×3×3 neighbourhood, then to fully dense.
+- **`NodeProblem::prescribed` must NOT be used for the driver.** It rescales the
+  convergence test by `‖b − K·u_lift‖`, which is right for a support making a
+  small localized motion and catastrophically wrong for a boundary-value driver:
+  the lift is non-zero only on the box surface, so `K·u_lift` is the force needed
+  to hold the whole interior at zero. The solve then "converges" in ~20
+  iterations with the interior barely displaced. The plain `‖b‖` scale plus the
+  tight `SUB_TOL` is what case 7.13 was validated with.
+
+**Flagged, deliberately not covered:** BC re-application (dec. 9) is the largest
+new code path and ships **without** a validation case of its own — a box
+containing a support or load surface, checked against a global fine solve, was
+considered and declined. Area-share scaling being quietly wrong is the most
+likely defect in this feature. Revisit before the refinement is ever given
+authority over a reported number (dec. 17).
+
+**Pre-existing, unrelated:** `smoke-wasm.mjs` fails three assertions on master
+independently of this feature — `signed von Mises has the von Mises magnitude`,
+`TI printed SF field sane`, and `printed SF field sane`. All three were
+confirmed failing on a clean checkout (stash → rebuild → run), and the suite
+exits on the first, so reaching the §27 block requires bypassing them. They look
+like one family: zero-allowable cells in the SF field, and surface recovery
+applied per-field, since the read-back-fixes merge.
+
+### 27.4 Build order
+
+**One milestone, shipped complete** (2026-08-02). Core (`voxelize_in_box`,
+`submodel.rs`, `classify_cells_open`, `surface_band_where`), the wasm API
+(`refine_plan` / `local_refine` / `refine_hull` / `refine_field` /
+`clear_refine`), the worker + client + store plumbing, the right-click entry,
+the card and the refined-hull rendering landed together.
+
+**Follow-up from first use** (2026-08-03): the per-face `open` correctness fix
+above, plus three presentation changes under dec. 15 — the overlay tracks the
+legend range and the deformation, the card docks and drags instead of covering
+the box, and `refine_surface` draws the refinement on the part's own surface
+(`refineOverlay` replaces `refineHull` on the worker protocol, carrying
+positions + values + displacements for either surface).
+
+### 27.5 Non-goals
+
+Conforming/body-fitted submodeling (breaks the one-KE matrix-free/SIMD fast
+path, and the prize shrank now that voxel submodeling reaches within 7–10 %).
+The plan doc's Phase 1 — geometric resolution flagging from `cut_normals`
+curvature — remains unbuilt and unvalidated; nothing here depends on it. Per-step
+correction tables, multiple simultaneous refinements, persistence, and any
+coupling to the optimizer or export.
