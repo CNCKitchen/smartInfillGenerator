@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Stefan Hermann (CNC Kitchen) <stefan@cnckitchen.com>
+
+//! **stressbench** — local surface-stress accuracy benchmark (see
+//! `reports/Local stress accuracy methods benchmark.md` and
+//! `docs/stressbench-results.md`).
+//!
+//! ```bash
+//! cargo run --release -p filasim-core --bin stressbench -- <command> [flags]
+//! ```
+//!
+//! Commands:
+//!   ref-validate        analytic checks of the axisymmetric reference solver
+//!   ref-shaft           E0.1: extrapolated references for T7 / T8
+//!   shaft [cases]       status-quo ladders on T7real / T7syn (and T8 once
+//!                       generated): `--h 1,0.5,0.25,0.125 --lc LC1,LC2,LC3`
+//!
+//! Flags common to all commands: `--save <tsv>` / `--check <tsv>` (regbench
+//! contract: Q rows fail past `--tol`, I rows never fail).
+
+mod axiref;
+mod e0;
+mod fem2d;
+mod fem3d;
+mod geom;
+mod metrics;
+mod plate3d;
+mod platecase;
+mod readers;
+mod render;
+mod shaftcase;
+mod smooth;
+mod tsv;
+
+use tsv::Rows;
+
+fn arg_value(args: &[String], flag: &str) -> Option<String> {
+    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1).cloned())
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let cmd = args.get(1).cloned().unwrap_or_default();
+    let mut rows = Rows::new();
+    match cmd.as_str() {
+        "ref-validate" => {
+            let worst = axiref::validate();
+            rows.i("ref.validate.worst_rel", worst);
+        }
+        "ref-shaft" => {
+            let max_level: u32 =
+                arg_value(&args, "--levels").and_then(|v| v.parse().ok()).unwrap_or(3);
+            refs_shaft(&mut rows, max_level);
+        }
+        "shaft" => cmd_shaft(&args, &mut rows),
+        "e0" => cmd_e0(&args, &mut rows),
+        "plate" => cmd_plate(&args, &mut rows),
+        _ => {
+            eprintln!("usage: stressbench <ref-validate|ref-shaft|shaft> [--save tsv | --check tsv]");
+            std::process::exit(2);
+        }
+    }
+    let tol = arg_value(&args, "--tol").and_then(|v| v.parse().ok()).unwrap_or(0.005);
+    if let Some(path) = arg_value(&args, "--save") {
+        rows.save(&path);
+    } else if let Some(path) = arg_value(&args, "--check") {
+        std::process::exit(rows.check(&path, tol));
+    }
+}
+
+/// E0.1 — the stepped-shaft references (T7 Ansys bar, T8 D/d = 1.5 family).
+fn refs_shaft(rows: &mut Rows, max_level: u32) {
+    use axiref::{shaft_ladder, Shaft, ShaftLoad};
+    use std::f64::consts::PI;
+    let e = 2400.0;
+    let print = |name: &str, rungs: &[axiref::Rung], rs1: &metrics::Richardson, rvm: &metrics::Richardson| {
+        println!("\n  {name}");
+        println!(
+            "    {:>3} {:>7} {:>8} {:>12} {:>12} {:>26} {:>7}",
+            "lvl", "elems", "dofs", "S1", "SEQV", "S1 at (r, z, theta)", "s"
+        );
+        for r in rungs {
+            println!(
+                "    {:>3} {:>7} {:>8} {:>12.5} {:>12.5}   ({:.4}, {:.4}, {:.3}) {:>7.2}",
+                r.level, r.elems, r.dofs, r.s1, r.seqv, r.at.0, r.at.1, r.at.2, r.secs
+            );
+        }
+        println!("    S1   {}", metrics::fmt_rich(rs1));
+        println!("    SEQV {}", metrics::fmt_rich(rvm));
+    };
+    let mut store = |key: &str, rungs: &[axiref::Rung], rs1: &metrics::Richardson, rvm: &metrics::Richardson, nom: f64| {
+        rows.i(&format!("{key}.s1"), rs1.best());
+        rows.i(&format!("{key}.s1_gci_pct"), 100.0 * rs1.uncertainty());
+        rows.i(&format!("{key}.seqv"), rvm.best());
+        rows.i(&format!("{key}.seqv_gci_pct"), 100.0 * rvm.uncertainty());
+        rows.i(&format!("{key}.kt"), rs1.best() / nom);
+        let last = rungs.last().unwrap();
+        rows.i(&format!("{key}.at_r"), last.at.0);
+        rows.i(&format!("{key}.at_z"), last.at.1);
+    };
+
+    // ---- T7: the Ansys bar. Fixed x=0, loads on x=60 as in the voxel bench.
+    let t7 = Shaft { rb: 6.0, rs: 3.0, rf: 1.0, zs: 30.0, len: 60.0 };
+    let d = 2.0 * t7.rs;
+    println!("\n=== E0.1 T7 stepped bar (D=12, d=6, r=1): axisymmetric Q9 reference ===");
+    // (lc, load, Ansys S1, Pilkey Kt, nominal stress at the fillet).
+    let ansys = [65.83, 108.23, 29.92];
+    let pilkey = [1.707, 1.550, 1.299];
+    let mut summary = Vec::new();
+    for &nu in &[0.3f64, 0.35] {
+        for (i, (lc, load)) in [
+            ("LC1 axial 1000N", ShaftLoad::Axial(1000.0)),
+            ("LC2 bending 50N", ShaftLoad::Shear(50.0)),
+            ("LC3 torsion 1000Nmm", ShaftLoad::Torque(1000.0)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (rungs, rs1, rvm) = shaft_ladder(&t7, load, e, nu, max_level);
+            print(&format!("{lc}  nu={nu}"), &rungs, &rs1, &rvm);
+            let zpk = rungs.last().unwrap().at.1;
+            let nom = match load {
+                ShaftLoad::Axial(f) => 4.0 * f / (PI * d * d),
+                // Cantilever: the moment AT THE PEAK's own section.
+                ShaftLoad::Shear(f) => 32.0 * f * (t7.len - zpk) / (PI * d * d * d),
+                ShaftLoad::Torque(t) => 16.0 * t / (PI * d * d * d),
+                ShaftLoad::Moment(m) => 32.0 * m / (PI * d * d * d),
+            };
+            store(&format!("ref.T7.LC{}.nu{nu}", i + 1), &rungs, &rs1, &rvm, nom);
+            summary.push((lc, nu, rs1.best(), 100.0 * rs1.uncertainty(), nom, ansys[i], pilkey[i]));
+        }
+    }
+    println!("\n  T7 summary (S1 peak on the fillet):");
+    println!(
+        "    {:<22} {:>5} {:>10} {:>8} {:>8} {:>10} {:>11} {:>8} {:>12}",
+        "case", "nu", "ref S1", "GCI %", "Kt ref", "Ansys S1", "Ansys vs %", "Pilkey", "Pilkey vs %"
+    );
+    for (lc, nu, s1, gci, nom, an, pk) in &summary {
+        println!(
+            "    {lc:<22} {nu:>5} {s1:>10.3} {gci:>8.4} {:>8.4} {an:>10.2} {:>+10.2}% {pk:>8.3} {:>+11.2}%",
+            s1 / nom,
+            metrics::pct(*an, *s1),
+            metrics::pct(pk * nom, *s1)
+        );
+    }
+
+    // ---- T8: D/d = 1.5 family, tension and PURE bending (Pilkey's cases).
+    println!("\n=== E0.1 T8 shoulder-fillet family D/d=1.5 (d=10): axisymmetric Q9 reference ===");
+    let pk_t = [2.261, 1.860, 1.554];
+    let pk_b = [2.169, 1.743, 1.467];
+    let mut sum8 = Vec::new();
+    for &nu in &[0.3f64, 0.35] {
+        for (j, &rf) in [0.5f64, 1.0, 2.0].iter().enumerate() {
+            let sh = Shaft { rb: 7.5, rs: 5.0, rf, zs: 30.0, len: 70.0 };
+            let d = 10.0;
+            for (lc, load, nom, pk) in [
+                ("tension", ShaftLoad::Axial(1000.0), 4.0 * 1000.0 / (PI * d * d), pk_t[j]),
+                ("bending", ShaftLoad::Moment(10000.0), 32.0 * 10000.0 / (PI * d * d * d), pk_b[j]),
+            ] {
+                let (rungs, rs1, rvm) = shaft_ladder(&sh, load, e, nu, max_level);
+                print(&format!("r/d={:.2} {lc} nu={nu}", rf / d), &rungs, &rs1, &rvm);
+                store(&format!("ref.T8.rd{:.2}.{lc}.nu{nu}", rf / d), &rungs, &rs1, &rvm, nom);
+                sum8.push((rf / d, lc, nu, rs1.best() / nom, 100.0 * rs1.uncertainty(), pk));
+            }
+        }
+    }
+    println!("\n  T8 summary (Kt on the d-section nominal):");
+    println!("    {:>6} {:<8} {:>5} {:>9} {:>8} {:>8} {:>12}", "r/d", "load", "nu", "Kt ref", "GCI %", "Pilkey", "Pilkey vs %");
+    for (rd, lc, nu, kt, gci, pk) in &sum8 {
+        println!("    {rd:>6.2} {lc:<8} {nu:>5} {kt:>9.4} {gci:>8.4} {pk:>8.3} {:>+11.2}%", metrics::pct(*pk, *kt));
+    }
+}
+
+fn list_arg(args: &[String], flag: &str, def: &str) -> Vec<String> {
+    arg_value(args, flag).unwrap_or_else(|| def.to_string()).split(',').map(|s| s.trim().to_string()).collect()
+}
+
+fn positional(args: &[String]) -> Vec<String> {
+    const VALUED: [&str; 9] = ["--h", "--lc", "--nu", "--save", "--check", "--tol", "--levels", "--cases", "--out"];
+    let mut out = Vec::new();
+    let mut skip = false;
+    for a in args.iter().skip(2) {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if a.starts_with("--") {
+            skip = VALUED.contains(&a.as_str());
+            continue;
+        }
+        out.push(a.clone());
+    }
+    out
+}
+
+pub fn out_dir() -> std::path::PathBuf {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    root.join("docs")
+}
+
+/// Status-quo ladders on the stepped shafts.
+fn cmd_shaft(args: &[String], rows: &mut Rows) {
+    use axiref::{Shaft, ShaftLoad};
+    use shaftcase::ShaftCase;
+    let hs: Vec<f64> = list_arg(args, "--h", "1,0.5,0.25,0.125").iter().map(|s| s.parse().unwrap()).collect();
+    let lcs = list_arg(args, "--lc", "LC1,LC2,LC3,tension,bending");
+    let nu: f64 = arg_value(args, "--nu").and_then(|v| v.parse().ok()).unwrap_or(0.3);
+    let mut cases = positional(args);
+    if cases.is_empty() {
+        cases = vec!["T7real".into(), "T7syn".into()];
+    }
+    let t7 = Shaft { rb: 6.0, rs: 3.0, rf: 1.0, zs: 30.0, len: 60.0 };
+    let t7_loads = vec![
+        ("LC1", ShaftLoad::Axial(1000.0)),
+        ("LC2", ShaftLoad::Shear(50.0)),
+        ("LC3", ShaftLoad::Torque(1000.0)),
+    ];
+    let img_dir = out_dir().join("stressbench-img");
+    let mut md = String::new();
+    for cid in &cases {
+        let case = match cid.as_str() {
+            "T7real" => {
+                let Some(part) = geom::load_krsh("roundbar.bin") else {
+                    eprintln!("roundbar.bin missing: node web/scripts/tessellate-step.mjs roundbarwithstep.step roundbar.bin");
+                    continue;
+                };
+                let ff = geom::face_by_geometry(&part, |c| (30.02..=30.98).contains(&c[0]));
+                ShaftCase { id: cid.clone(), shaft: t7, part, fillet_face: ff, nu, loads: t7_loads.clone() }
+            }
+            "T7syn" => {
+                let part = geom::shaft(6.0, 3.0, 1.0, 30.0, 60.0, 240, 64, 0.0);
+                ShaftCase { id: cid.clone(), shaft: t7, part, fillet_face: 3, nu, loads: t7_loads.clone() }
+            }
+            s if s.starts_with("T8r") => {
+                // T8 D/d = 1.5 family through the meshStep path:
+                // scripts/stressbench/gen-shaft-step.mjs → tessellate-step.mjs.
+                let rf: f64 = s[3..].parse().unwrap();
+                let Some(part) = geom::load_krsh(&format!("target/stressbench-geom/t8_r{}.bin", &s[3..])) else {
+                    eprintln!("t8 geometry missing (see docs/stressbench-results.md §0)");
+                    continue;
+                };
+                let (zs, len) = (20.0, 50.0);
+                let ff = geom::face_by_geometry(&part, |c| (zs + 0.02 * rf..=zs + 0.98 * rf).contains(&c[0]));
+                ShaftCase {
+                    id: cid.clone(),
+                    shaft: Shaft { rb: 7.5, rs: 5.0, rf, zs, len },
+                    part,
+                    fillet_face: ff,
+                    nu,
+                    loads: vec![("tension", ShaftLoad::Axial(1000.0)), ("bending", ShaftLoad::Moment(10000.0))],
+                }
+            }
+            other => {
+                eprintln!("unknown shaft case {other}");
+                continue;
+            }
+        };
+        let vol = geom::signed_volume(&case.part.mesh);
+        println!("\n=== {} : {} tris, volume {:.2} mm^3, fillet face {} ({} tris) ===",
+            case.id, case.part.mesh.tris.len(), vol, case.fillet_face,
+            case.part.face.iter().filter(|&&f| f == case.fillet_face).count());
+        md.push_str(&format!("\n### {} (nu = {nu})\n", case.id));
+        for (lc, load) in case.loads.iter().filter(|(n, _)| lcs.iter().any(|x| x == n)) {
+            let rf = shaftcase::reference(&case, *load, 3);
+            println!("  {lc}: reference S1 {:.4} (GCI {:.4} %) at s={:.4}, theta={:.3}", rf.s1, rf.gci_pct, rf.at_s, rf.at_theta);
+            md.push_str(&format!("\n**{lc}** reference S1 = {:.3} MPa (axisymmetric Q9, GCI {:.4} %)\n", rf.s1, rf.gci_pct));
+            let mut ladder: Vec<Vec<(String, f64)>> = Vec::new();
+            for &h in &hs {
+                let t = std::time::Instant::now();
+                let res = shaftcase::run_rung(&case, lc, *load, &rf, h, rows, &mut md, &img_dir);
+                println!("    h={h}: {}  ({:.1} s)", res.iter().map(|(m, e)| format!("{m} {e:+.1}%")).collect::<Vec<_>>().join(" | "), t.elapsed().as_secs_f64());
+                ladder.push(res);
+            }
+            // Observed order of each method's peak value over the ladder.
+            if ladder.len() >= 3 {
+                md.push_str("\n| method | errors coarse→fine (%) | observed p | Richardson limit err % | GCI % |\n|---|---|---|---|---|\n");
+                for (mi, (m, _)) in ladder[0].iter().enumerate() {
+                    let errs: Vec<f64> = ladder.iter().map(|r| r.get(mi).map(|x| x.1).unwrap_or(f64::NAN)).collect();
+                    let vals: Vec<f64> = errs.iter().map(|e| rf.s1 * (1.0 + e / 100.0)).collect();
+                    let rr = metrics::ladder_tail(&vals, 2.0).unwrap();
+                    let lim = if rr.f_ext.is_finite() { metrics::pct(rr.f_ext, rf.s1) } else { f64::NAN };
+                    md.push_str(&format!(
+                        "| {m} | {} | {:.2} | {:+.2} | {:.2} |\n",
+                        errs.iter().map(|e| format!("{e:+.1}")).collect::<Vec<_>>().join(" / "),
+                        rr.p, lim, 100.0 * rr.gci_fine
+                    ));
+                    rows.i(&format!("{}.{lc}.{m}.order_p", case.id), rr.p);
+                    rows.i(&format!("{}.{lc}.{m}.rich_err_pct", case.id), lim);
+                }
+            }
+        }
+    }
+    let path = out_dir().join("stressbench-out");
+    let _ = std::fs::create_dir_all(&path);
+    let f = path.join(format!("shaft_{}.md", cases.join("_")));
+    std::fs::write(&f, md).expect("write md");
+    println!("\nwrote {}", f.display());
+}
+
+/// Stage 0 falsifiers: `stressbench e0 <2|3|4|5|6|7> [--nu 0.3]`.
+fn cmd_e0(args: &[String], rows: &mut Rows) {
+    let nu: f64 = arg_value(args, "--nu").and_then(|v| v.parse().ok()).unwrap_or(0.3);
+    let which = positional(args);
+    let img_dir = out_dir().join("stressbench-img");
+    let mut md = String::new();
+    for w in &which {
+        match w.as_str() {
+            "2" => e0::e02(rows, &mut md, &img_dir, nu),
+            "3a" => smooth::e03_smooth(rows, &mut md, &img_dir, nu),
+            "3b" => e0::e03_conventions(rows, &mut md, nu),
+            "4" => {
+                e0::e04(rows, &mut md, &img_dir, nu);
+                smooth::t6_tilted(rows, &mut md, &img_dir, nu);
+            }
+            "6" => e0::e06(rows, &mut md, nu),
+            "7" => plate3d::e07(rows, &mut md, 2400.0, nu),
+            "5" => e0::e05(rows, &mut md, nu),
+            other => eprintln!("unknown experiment E0.{other}"),
+        }
+    }
+    let path = out_dir().join("stressbench-out");
+    let _ = std::fs::create_dir_all(&path);
+    let f = path.join(format!("e0_{}.md", which.join("_")));
+    std::fs::write(&f, md).expect("write md");
+    println!("wrote {}", f.display());
+}
+
+/// Status-quo ladders on the plates: `stressbench plate T2 T3t1.2 T4 ...`.
+fn cmd_plate(args: &[String], rows: &mut Rows) {
+    use plate3d::Plate;
+    let nu: f64 = arg_value(args, "--nu").and_then(|v| v.parse().ok()).unwrap_or(0.35);
+    let mut cases = positional(args);
+    if cases.is_empty() {
+        cases = vec!["T2".into()];
+    }
+    let img_dir = out_dir().join("stressbench-img");
+    let mut md = String::new();
+    for c in &cases {
+        md.push_str(&format!("
+### {c} (nu = {nu})
+"));
+        match c.as_str() {
+            "T2" | "T2aligned" => {
+                let Some(part) = geom::load_krsh("target/stressbench-geom/kirsch-q.bin") else {
+                    eprintln!("kirsch-q.bin missing: node web/scripts/tessellate-step.mjs KischPlateWHole_quater.step target/stressbench-geom/kirsch-q.bin");
+                    continue;
+                };
+                let p = plate3d::t2();
+                platecase::run(c, &part, &p, nu, &[1.0, 0.5, 0.25, 0.125], c == "T2aligned", rows, &mut md, &img_dir);
+            }
+            s if s.starts_with("T3t") => {
+                let t: f64 = s[3..].parse().unwrap();
+                let p = Plate { lx: 60.0, wy: 30.0, a: 3.0, tz: 0.5 * t, sigma: 1.0 };
+                let part = platecase::quarter_plate(&p, 120, 0.1);
+                platecase::run(c, &part, &p, nu, &[0.4, 0.2, 0.1], true, rows, &mut md, &img_dir);
+            }
+            "T4" => {
+                let p = Plate { lx: 60.0, wy: 30.0, a: 3.0, tz: 6.0, sigma: 1.0 };
+                let part = platecase::quarter_plate(&p, 120, 0.25);
+                platecase::run(c, &part, &p, nu, &[1.0, 0.5, 0.25], true, rows, &mut md, &img_dir);
+            }
+            other => eprintln!("unknown plate case {other}"),
+        }
+    }
+    let path = out_dir().join("stressbench-out");
+    let _ = std::fs::create_dir_all(&path);
+    let f = path.join(format!("plate_{}.md", cases.join("_")));
+    std::fs::write(&f, md).expect("write md");
+    println!("wrote {}", f.display());
+}

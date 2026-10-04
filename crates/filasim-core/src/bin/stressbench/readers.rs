@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Stefan Hermann (CNC Kitchen) <stefan@cnckitchen.com>
+
+//! One solve, many readers (the `surfstress.rs` idiom): every read-back method
+//! under test reads the SAME displacement field, so two methods differ only in
+//! how they read, never in what they read.
+//!
+//! The status-quo readers, with the app path each reproduces:
+//!
+//! | method      | what it is                                                             |
+//! |-------------|------------------------------------------------------------------------|
+//! | `cells`     | raw cell-centre σ₁ (F1 cut-decoupled, material stress), max over the   |
+//! |             | cells under the feature face — the "~1–3 % raw" number of V&V §10      |
+//! | `cellsF3`   | the same after F3 surface recovery (what `localrefine.rs` scores)      |
+//! | `nearest`   | the app's UNSMOOTHED surface display: nearest-cell value at vertices   |
+//! | `painted`   | the app's DEFAULT display: cell σ₁ scalar → `recover_nodal` →          |
+//! |             | `sample_nodal_values` at the working-mesh vertices (verbatim copies of |
+//! |             | the wasm samplers, as in `kirschbench`)                                |
+//! | `mapT`      | `VoxelRead::shipping`: six components nodal-recovered, THEN principals |
+//! | `mapF3`     | `mapT` with F3 surface recovery                                        |
+//! | `shell`     | §27.6 `shell_stress` on the working-mesh feature triangles             |
+
+use crate::geom::{centroid, Part};
+use filasim_core::eps::material_factor;
+use filasim_core::solve::active_nodes;
+use filasim_core::stress::{cell_field_cut, cut_normals, principals, recover_nodal, recover_surface, FieldKind};
+use filasim_core::surfshell::{shell_stress, ShellOpts};
+use filasim_core::{TriMesh, VoxelGrid};
+
+pub const METHODS: [&str; 7] = ["cells", "cellsF3", "nearest", "painted", "mapT", "mapF3", "shell"];
+
+/// The app's working mesh for a STEP-like import (face ids known):
+/// longest-edge cap at diag/60, 160 k budget (`Model::from_import`).
+pub fn working_mesh(part: &Part) -> Part {
+    let (lo, hi) = part.mesh.bounds().expect("empty");
+    let diag = ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
+    let (mesh, parents) = part.mesh.capped_edges(diag / 60.0, 160_000);
+    let face = parents.iter().map(|&p| part.face[p as usize]).collect();
+    Part { mesh, face }
+}
+
+/// A value read at a point (vertex, cell centre or triangle centroid).
+#[derive(Clone, Copy, Debug)]
+pub struct Sample {
+    pub p: [f64; 3],
+    pub v: f64,
+    /// Full tensor where the reader has one (traction residual), else zeros.
+    pub s: [f64; 6],
+}
+
+/// Everything computed once per solve and shared by the readers.
+pub struct Fields {
+    pub grid: VoxelGrid,
+    pub u: Vec<f32>,
+    pub e0: f64,
+    pub nu: f64,
+    pub s1_cells: Vec<f32>,
+    pub s1_cells_f3: Vec<f32>,
+    pub s1_nodal: Vec<f32>,
+    /// Six nodal components (mean recovery) without and with F3.
+    pub nodal6: Vec<[f32; 6]>,
+    pub nodal6_f3: Vec<[f32; 6]>,
+    pub active: Vec<bool>,
+}
+
+impl Fields {
+    pub fn new(grid: &VoxelGrid, u: &[f32], eps: &[f32], e0: f64, nu: f64) -> Self {
+        let mat = material_factor(grid, eps);
+        let cut = cut_normals(grid);
+        let cf = |k: FieldKind| cell_field_cut(grid, u, e0, nu, &mat, None, [0.0; 3], k, Some(&cut));
+        let s1_cells = cf(FieldKind::S1);
+        let s1_cells_f3 = recover_surface(grid, &s1_cells);
+        let s1_nodal = recover_nodal(grid, &s1_cells);
+        let kinds = [FieldKind::Sxx, FieldKind::Syy, FieldKind::Szz, FieldKind::Sxy, FieldKind::Syz, FieldKind::Szx];
+        let raw6: Vec<Vec<f32>> = kinds.iter().map(|&k| cf(k)).collect();
+        let pack = |per: &[Vec<f32>]| -> Vec<[f32; 6]> {
+            let nn = per[0].len();
+            (0..nn).map(|n| std::array::from_fn(|c| per[c][n])).collect()
+        };
+        let n6: Vec<Vec<f32>> = raw6.iter().map(|f| recover_nodal(grid, f)).collect();
+        let n6f3: Vec<Vec<f32>> = raw6.iter().map(|f| recover_nodal(grid, &recover_surface(grid, f))).collect();
+        Self {
+            grid: grid.clone(),
+            u: u.to_vec(),
+            e0,
+            nu,
+            s1_cells,
+            s1_cells_f3,
+            s1_nodal,
+            nodal6: pack(&n6),
+            nodal6_f3: pack(&n6f3),
+            active: active_nodes(grid),
+        }
+    }
+
+    fn cell_at(&self, p: [f64; 3]) -> Option<usize> {
+        let g = &self.grid;
+        let c = |d: usize, n: usize| -> Option<usize> {
+            let f = ((p[d] - g.origin[d]) / g.h).floor();
+            (f >= 0.0 && (f as usize) < n).then_some(f as usize)
+        };
+        Some(g.cell_index(c(0, g.nx)?, c(1, g.ny)?, c(2, g.nz)?))
+    }
+
+    /// The app's nearest-cell 3-ring search (`sample_cell_values`, verbatim
+    /// logic): first solid cell found scanning shells r = 0, 1, 2.
+    pub fn nearest_cell(&self, p: [f64; 3]) -> Option<usize> {
+        let h = self.grid.h;
+        for r in 0..3i64 {
+            for dz in -r..=r {
+                for dy in -r..=r {
+                    for dx in -r..=r {
+                        let q = [p[0] + dx as f64 * h, p[1] + dy as f64 * h, p[2] + dz as f64 * h];
+                        if let Some(ci) = self.cell_at(q) {
+                            if self.grid.scale[ci] > 0.0 {
+                                return Some(ci);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// The app's `sample_nodal_values` for one point: trilinear over the
+    /// non-NaN nodal values, nearest-cell fallback.
+    pub fn painted_at(&self, p: [f64; 3]) -> f64 {
+        let g = &self.grid;
+        let (mx, my) = (g.nx + 1, g.ny + 1);
+        let f = |d: usize| ((p[d] - g.origin[d]) / g.h).clamp(0.0, [g.nx, g.ny, g.nz][d] as f64 - 1e-9);
+        let (fx, fy, fz) = (f(0), f(1), f(2));
+        let (cx, cy, cz) = (fx.floor() as usize, fy.floor() as usize, fz.floor() as usize);
+        let (tx, ty, tz) = (fx - cx as f64, fy - cy as f64, fz - cz as f64);
+        let (mut val, mut wsum) = (0f64, 0f64);
+        for oz in 0..2 {
+            for oy in 0..2 {
+                for ox in 0..2 {
+                    let nv = self.s1_nodal[((cz + oz) * my + (cy + oy)) * mx + (cx + ox)];
+                    if nv.is_nan() {
+                        continue;
+                    }
+                    let w = (if ox == 1 { tx } else { 1.0 - tx })
+                        * (if oy == 1 { ty } else { 1.0 - ty })
+                        * (if oz == 1 { tz } else { 1.0 - tz });
+                    val += w * nv as f64;
+                    wsum += w;
+                }
+            }
+        }
+        if wsum > 1e-9 {
+            val / wsum
+        } else {
+            self.nearest_cell(p).map(|c| self.s1_cells[c] as f64).unwrap_or(0.0)
+        }
+    }
+
+    /// `VoxelRead::sigma` (surfshell_validate): active-aware trilinear of the
+    /// six nodal components.
+    pub fn tensor_at(&self, p: [f64; 3], f3: bool) -> Option<[f64; 6]> {
+        let g = &self.grid;
+        let nodal = if f3 { &self.nodal6_f3 } else { &self.nodal6 };
+        let (mx, my, mz) = (g.nx + 1, g.ny + 1, g.nz + 1);
+        let f = [(p[0] - g.origin[0]) / g.h, (p[1] - g.origin[1]) / g.h, (p[2] - g.origin[2]) / g.h];
+        let base = [
+            (f[0].floor() as i64).clamp(0, mx as i64 - 2) as usize,
+            (f[1].floor() as i64).clamp(0, my as i64 - 2) as usize,
+            (f[2].floor() as i64).clamp(0, mz as i64 - 2) as usize,
+        ];
+        let t = [
+            (f[0] - base[0] as f64).clamp(0.0, 1.0),
+            (f[1] - base[1] as f64).clamp(0.0, 1.0),
+            (f[2] - base[2] as f64).clamp(0.0, 1.0),
+        ];
+        let (mut acc, mut wsum) = ([0f64; 6], 0f64);
+        for oz in 0..2 {
+            for oy in 0..2 {
+                for ox in 0..2 {
+                    let n = ((base[2] + oz) * my + (base[1] + oy)) * mx + (base[0] + ox);
+                    let w = (if ox == 1 { t[0] } else { 1.0 - t[0] })
+                        * (if oy == 1 { t[1] } else { 1.0 - t[1] })
+                        * (if oz == 1 { t[2] } else { 1.0 - t[2] });
+                    if w <= 0.0 || !self.active[n] || !nodal[n][0].is_finite() {
+                        continue;
+                    }
+                    for c in 0..6 {
+                        acc[c] += w * nodal[n][c] as f64;
+                    }
+                    wsum += w;
+                }
+            }
+        }
+        (wsum > 1e-12).then(|| std::array::from_fn(|c| acc[c] / wsum))
+    }
+
+    /// Cell centre of cell `ci`.
+    pub fn centre(&self, ci: usize) -> [f64; 3] {
+        let g = &self.grid;
+        let (cx, cy, cz) = (ci % g.nx, (ci / g.nx) % g.ny, ci / (g.nx * g.ny));
+        [
+            g.origin[0] + (cx as f64 + 0.5) * g.h,
+            g.origin[1] + (cy as f64 + 0.5) * g.h,
+            g.origin[2] + (cz as f64 + 0.5) * g.h,
+        ]
+    }
+
+    /// Solid cells "under" a set of triangles: the cell holding each of a
+    /// dense set of surface points (spacing ≤ h/4), or the nearest solid one.
+    /// Sorted, deduplicated (deterministic).
+    pub fn cells_under(&self, tris: &[[f32; 9]]) -> Vec<usize> {
+        let h = self.grid.h;
+        let mut out = Vec::new();
+        for t in tris {
+            let a = [t[0] as f64, t[1] as f64, t[2] as f64];
+            let b = [t[3] as f64, t[4] as f64, t[5] as f64];
+            let c = [t[6] as f64, t[7] as f64, t[8] as f64];
+            let len = |p: [f64; 3], q: [f64; 3]| ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
+            let n = ((len(a, b).max(len(b, c)).max(len(c, a)) / (0.25 * h)).ceil() as usize).max(1);
+            for i in 0..=n {
+                for j in 0..=(n - i) {
+                    let (u, v) = (i as f64 / n as f64, j as f64 / n as f64);
+                    let w = 1.0 - u - v;
+                    let p = [
+                        w * a[0] + u * b[0] + v * c[0],
+                        w * a[1] + u * b[1] + v * c[1],
+                        w * a[2] + u * b[2] + v * c[2],
+                    ];
+                    if let Some(ci) = self.nearest_cell(p) {
+                        out.push(ci);
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+/// Read one method over the feature triangles of the working mesh. Point
+/// readers sample every vertex of every feature triangle; `cells*` sample
+/// the cells under them; `shell` reads one value per triangle (centroid).
+pub fn read(method: &str, f: &Fields, work: &Part, feature: &[usize], opts: &ShellOpts) -> Vec<Sample> {
+    let ftris: Vec<[f32; 9]> = feature.iter().map(|&i| work.mesh.tris[i]).collect();
+    let verts = || -> Vec<[f64; 3]> {
+        let mut v = Vec::with_capacity(ftris.len() * 3);
+        for t in &ftris {
+            for k in 0..3 {
+                v.push([t[3 * k] as f64, t[3 * k + 1] as f64, t[3 * k + 2] as f64]);
+            }
+        }
+        v
+    };
+    match method {
+        "cells" | "cellsF3" => {
+            let src = if method == "cells" { &f.s1_cells } else { &f.s1_cells_f3 };
+            f.cells_under(&ftris)
+                .into_iter()
+                .filter(|&c| src[c].is_finite())
+                .map(|c| Sample { p: f.centre(c), v: src[c] as f64, s: [0.0; 6] })
+                .collect()
+        }
+        // Point readers return EXACTLY one sample per vertex (NaN where the
+        // reader has no value) so callers can index samples by vertex.
+        "nearest" => verts()
+            .into_iter()
+            .map(|p| Sample { p, v: f.nearest_cell(p).map(|c| f.s1_cells[c] as f64).unwrap_or(f64::NAN), s: [0.0; 6] })
+            .collect(),
+        "painted" => verts().into_iter().map(|p| Sample { p, v: f.painted_at(p), s: [0.0; 6] }).collect(),
+        "mapT" | "mapF3" => verts()
+            .into_iter()
+            .map(|p| match f.tensor_at(p, method == "mapF3") {
+                Some(s) => Sample { p, v: principals(s)[0], s },
+                None => Sample { p, v: f64::NAN, s: [f64::NAN; 6] },
+            })
+            .collect(),
+        "shell" => {
+            let sf = shell_stress(&f.grid, &f.u, &f.active, &ftris, opts);
+            ftris
+                .iter()
+                .zip(&sf.tris)
+                .filter(|(_, st)| st.ok)
+                .map(|(t, st)| {
+                    let s: [f64; 6] = std::array::from_fn(|c| st.sigma[c] as f64);
+                    Sample { p: centroid(t), v: principals(s)[0], s }
+                })
+                .collect()
+        }
+        other => panic!("unknown method {other}"),
+    }
+}
+
+/// Per-vertex (or per-triangle for the shell) values over ALL working-mesh
+/// triangles in `tris`, for the surface images. Returns 3 values per triangle.
+pub fn surface_values(method: &str, f: &Fields, mesh: &TriMesh, tris: &[usize], feature_mask: &[bool], opts: &ShellOpts) -> Vec<[f64; 3]> {
+    match method {
+        "shell" => {
+            let sel: Vec<[f32; 9]> = tris.iter().map(|&i| mesh.tris[i]).collect();
+            let sf = shell_stress(&f.grid, &f.u, &f.active, &sel, opts);
+            sf.tris
+                .iter()
+                .zip(tris)
+                .map(|(st, &i)| {
+                    if st.ok && feature_mask[i] {
+                        let s: [f64; 6] = std::array::from_fn(|c| st.sigma[c] as f64);
+                        let v = principals(s)[0];
+                        [v; 3]
+                    } else if st.ok {
+                        let s: [f64; 6] = std::array::from_fn(|c| st.sigma[c] as f64);
+                        let v = principals(s)[0];
+                        [v; 3]
+                    } else {
+                        [f64::NAN; 3]
+                    }
+                })
+                .collect()
+        }
+        _ => tris
+            .iter()
+            .map(|&i| {
+                let t = &mesh.tris[i];
+                std::array::from_fn(|k| {
+                    let p = [t[3 * k] as f64, t[3 * k + 1] as f64, t[3 * k + 2] as f64];
+                    match method {
+                        "cells" | "nearest" => f.nearest_cell(p).map(|c| f.s1_cells[c] as f64).unwrap_or(f64::NAN),
+                        "cellsF3" => f.nearest_cell(p).map(|c| f.s1_cells_f3[c] as f64).unwrap_or(f64::NAN),
+                        "painted" => f.painted_at(p),
+                        "mapT" => f.tensor_at(p, false).map(|s| principals(s)[0]).unwrap_or(f64::NAN),
+                        "mapF3" => f.tensor_at(p, true).map(|s| principals(s)[0]).unwrap_or(f64::NAN),
+                        _ => f64::NAN,
+                    }
+                })
+            })
+            .collect(),
+    }
+}
