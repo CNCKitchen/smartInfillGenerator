@@ -3881,3 +3881,10 @@ ref.T8.rd0.20.tension.nu0.35.seqv	19.61675208425245	I
 ref.T8.rd0.20.tension.nu0.35.seqv_gci_pct	-0.5284510677159335	I
 ref.T9.gci_pct	0.18091783040234627	I
 ref.T9.peak	4.453063211763044	I
+robust.invalid_pct	11.224489795918368	I
+robust.iters_median	135	I
+robust.ok_pct	60.204081632653065	I
+robust.shell_coverage_median_pct	99.94635832637978	I
+robust.shell_coverage_p10_pct	99.24111948331539	I
+robust.solve-diverged_pct	28.571428571428573	I
+robust.timeout_pct	0	I

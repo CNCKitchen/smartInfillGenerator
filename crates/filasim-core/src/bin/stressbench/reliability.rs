@@ -125,7 +125,11 @@ pub fn run(rows: &mut Rows, md: &mut String, dir: &str, target_cells: f64) {
             recs.push((stem.into(), "invalid", tess_ms(stem) / 1e3, tv, f64::NAN, f64::NAN, 0, f64::NAN, solid as f64));
             continue;
         }
-        let s = SolveSettings::default();
+        // App default tolerance; a 600-iteration budget (the theory manual's
+        // documented cap) — a part that has not converged by then is classed
+        // solve-diverged either way, and the full 2000 only burns hours on
+        // unsupported multi-body models.
+        let s = SolveSettings { max_iter: 600, ..SolveSettings::default() };
         let (pg, levels) = pad_for_levels(&grid, s.max_levels);
         let Some(np) = canonical_problem(&pg) else {
             recs.push((stem.into(), "invalid", tess_ms(stem) / 1e3, tv, f64::NAN, f64::NAN, 0, f64::NAN, solid as f64));
@@ -146,6 +150,7 @@ pub fn run(rows: &mut Rows, md: &mut String, dir: &str, target_cells: f64) {
                 (c, sol.iterations, cov)
             }
         };
+        println!("  {stem}: {class}, {solid} solid cells, vox {tv:.2} s, solve {ts:.2} s, {iters} iters, shell coverage {:.1} %", 100.0 * cov);
         recs.push((stem.into(), class, tess_ms(stem) / 1e3, tv, ts, mem, iters, cov, solid as f64));
     }
     // Classes.

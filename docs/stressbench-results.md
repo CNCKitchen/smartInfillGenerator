@@ -9,7 +9,8 @@ n, p99.9, p99, hot-spot location and path-L2 columns) are in `docs/stressbench-o
 
 **State (2026-10-04): Phase A and Phase B complete; STOPPED for the Stage-0 decision (§9).**
 No production solver/optimizer code was changed (`git diff master -- crates/filasim-core/src
-crates/filasim-wasm web` is empty apart from the `solvebench --mem` bench flag).
+crates/filasim-wasm web` touches only `src/bin/`: the new `stressbench` binary and the
+`solvebench --mem` flag). `regbench --check`: PASS (see §7 for a pre-existing baseline drift).
 
 ## 0. How to run
 
@@ -60,7 +61,7 @@ table and always equal to the reference's ν.
 | `shellS` | **the surface chip as the web app draws it by default**: shell on the whole working mesh → `smooth_to_corners` (30° crease) → `corner_values` |
 
 The working mesh is the app's (`capped_edges(diag/60, 160k)` for STEP-like imports). The wasm mode
-(`scripts/stressbench/wasm-mode.mjs`, §6.2) reproduces `painted` (−35.7 %), `nearest` (−20.9 %) and
+(`scripts/stressbench/wasm-mode.mjs`, §5) reproduces `painted` (−35.7 %), `nearest` (−20.9 %) and
 `shellS` (−19.1 %) on T7 LC2 h = 0.5 exactly through the built wasm bundle.
 
 ## 1. References (E0.1 + Phase-A reference solvers)
@@ -94,6 +95,12 @@ solver-vs-solver tier).
 | T10 NAFEMS LE10 (×10), σyy at D | | own ladder −5.494 / −5.460 / −5.413 **diverges** | — | **no** | NAFEMS −5.38 used (other-code, ±2–3 %); D sits on a traction-discontinuity edge |
 | T1 Lamé ring, T6 cantilever | | closed form | 0 | yes | |
 | T11 L corner | | singular (λ₁ = 0.5445) | — | grade growth only | |
+
+Case contract (ref_type / ref_uncertainty / pass_tolerance): T1, T6 analytic / 0 / 5 % (engineering
+tier; 2 % fatigue tier and 1 % solver-vs-solver tier reported against the same numbers); T2, T3, T4,
+T5, T7, T8, T9 extrapolated (in-house, GCI as listed, all ≤ 0.2 %) / 5 %; T10 other-code (NAFEMS,
+±2–3 % model form) / 5 %; T11 singular / growth exponent and location only; hook and robustness set
+none (self-consistency only).
 
 **Verdict H3 (reference error): falsified for T7/T8, but confirmed for T2.** The report's suspicion
 (Pilkey 1.707 vs Ansys 1.861 in tension) resolves in favour of Ansys, by two independent published
@@ -132,7 +139,7 @@ diverges in the tail; LC3 p = 0.75; shellS LC3 p = 1.84, limit +0.65 %. Traction
 h = 0.125, MAX 17–27 % and not converging (shell: 0 by construction). **No displayed status-quo reading is in the asymptotic range on
 four rungs, and the painted LC2 ladder extrapolates to a non-zero limit (−9 %): a floor** (§3.2,
 E0.3a). Cost per rung (16 threads): 9 k / 74 k / 553 k / 4.4 M cells, 0.3 / 1.0 / 5–6 / 50–56 s solve,
-48–170 MGCG iterations at tol 1e-8. Hot-spot location error ≤ 0.7 cells for every reader.
+48–170 MGCG iterations at tol 1e-8. Hot-spot location error (max over LCs and rungs): shell 0.8 and shellS 0.7 cells; painted / nearest / mapT up to **3 cells** and raw cells 3.5. The cell-based readers break the > 1 cell flag.
 
 T7 synthetic `revolve(240, 64)`: painted LC2 −52.4 / −35.5 / −18.5 / −12.2; flat shell LC2
 −25.4 / −1.2 / +9.6 / +17.7 (diverges upward, §27.6's finding, explained in E0.6).
@@ -311,6 +318,16 @@ rung needs a ~0.5 M-DOF coarse level that the prototype's skyline cannot factor.
 | T3 painted | h = 0.1 (30 c/a, 8 cells through 0.8 mm) | yes (−0.0 %) | yes |
 | T8 painted (any r) | ≳ 15 cells per r_f | — | — |
 
+Pareto, T7 LC2 (real import), status quo, 16 threads native (DOF ≈ 3 × solid cells):
+
+| configuration | DOF | wall-clock (voxelize + solve) | painted | shellS | cells (not shown) |
+|---|---|---|---|---|---|
+| global h = 1 | 14 k | 0.3 s | −52.4 % | −34.8 % | −46.9 % |
+| global h = 0.5 | 106 k | 1.1 s | −35.7 % | −19.1 % | −20.9 % |
+| global h = 0.25 | 0.83 M | 6.7 s | −21.5 % | −12.9 % | −4.5 % |
+| global h = 0.125 | 6.6 M | 60 s | −14.9 % | −3.4 % | −3.6 % |
+| §27 box 4 → 16 c/r (on top of h = 0.25) | +0.94 M | +17–19 s (wasm, single thread) | −9.0 % | −1.4 % (flat shell) | +5.0 % |
+
 Signed error against DOF and against stacked wall-clock (voxelize + solve) for every rung is in the
 TSV (`*.solve_s`, `*.iters`, cells in the run files). The full Pareto plots will be drawn once a
 second method exists to put on them.
@@ -333,9 +350,19 @@ second method exists to put on them.
   105 vs 108), consistent with a work-stealing-dependent parallel reduction. The size is round-off:
   max|Δu|/max|u| ≤ 1.1e-7, painted peak ≤ 2.2e-7 relative. Harmless for engineering and
   for regbench's 0.5 % gate, but it contradicts the "bit-identical" claim of the 2026-07 perf round.
-* **Robustness arm**: §5 of `reliability.md` (ABC corpus via the app's meshStep path, see the file
-  for the classes and timing distributions). One finding before it ran: ABC model 00000098 (an
-  833 kB STEP) held meshStep at 2.3 GB for > 10 min, a CAD-path import-timeout class.
+* **Robustness arm** (`reliability.md`): the first 98 models of the ABC chunk `abc_0000` through the
+  app's meshStep path, Normal preset (~300 k active cells via `pick_voxel_size`), the solvebench
+  canonical load (fix the lowest 6 % z band, push the top 6 %), tol 1e-5, 600-iteration budget.
+  Classes: **ok 59 (60 %)**, invalid 11 (11 %: voxel volume off the mesh volume by > 10 %: open or
+  multi-body shells), solve-diverged 28 (29 %), timeout 0. Most "diverged" models are multi-body
+  ABC parts with floating bodies under the one-band canonical load, a protocol artefact, not a
+  solver failure; the class is kept as measured. ABC model 00000098 never finished importing
+  (meshStep at 2.3 GB for > 15 min, killed): an import-timeout class on the CAD path. Timings (all /
+  all-ok): voxelize median 2.5 / 2.0 s, p90 5.9 / 4.6 s, max 17.4 / 10.4 s; solve median 11.1 /
+  4.7 s, p90 31 / 22 s, max 52 / 49 s; MGCG iterations on the ok set median 135, p90 475; solve
+  memory median 24 MB, max 92 MB. Shell read coverage of all triangles: median 99.9 %, p10 99.2 %,
+  min 89.4 %. meshStep tessellation times were not captured this run (the manifest is written at
+  the end and the run was cut by the hung model). Thingi10k is not on this machine.
 
 ## 6. Stage 0 verdict per hypothesis
 
@@ -380,6 +407,15 @@ surface; I recommend re-scoping Stage 2 after A1 is measured, with a stabilised-
 entry gate.
 
 ## 7. Open risks
+
+* **The "+0.000 % on untouched paths" gate is not measurable against the committed regbench
+  baseline.** `regbench --check` on this branch passes (0.5 %), but the binned SIMP rows already
+  drift −0.330 % (`opt_c_binned`, `opt_gain_vs_uniform`, `opt_maxd`) on master itself. The drift is
+  reproducible over three runs, so the baseline predates later master commits. Re-save the baseline on
+  `stressbench` before any Stage-1 production change.
+* Peak values can be right at the wrong place: on T9 the flat shell's +2.8 % is a narrow stripe about
+  2 mm from the true peak line (`T9_h0.4.png`). Hot-spot location is graded per rung on the shafts;
+  the plate runner reports it only visually so far.
 
 * T9 compares a geometric wall rule, not production's `classify_cells` skin band (which also walls
   the outer edges and the symmetry planes unless marked open); it tests the interface staircase,
