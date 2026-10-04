@@ -21,11 +21,76 @@
 //!        --nested        solve at 2h first and use it as the initial guess
 //!                        (measures the ceiling of any full-multigrid start)
 //!        --epsfloor F    floor the EXACT operator's eps (contrast diagnostic)
+//!        --mem           memory census: process private bytes / working set
+//!                        before the hierarchy, after `SolverCache::build`, after
+//!                        the solve, and the peak — reported per solid cell, per
+//!                        padded node and per DOF (stressbench metric 4; the
+//!                        footprint was never measured before 2026-10)
 
 use filasim_core::mesh::TriMesh;
 use filasim_core::solve::{active_nodes, boundary_nodes, solve_cached, SolverCache};
 use filasim_core::{pad_for_levels, NodeProblem, SolveSettings, VoxelGrid};
 use std::time::Instant;
+
+/// Process memory: (private committed bytes, working set, peak working set).
+/// OS counters only — the solver's fields are private and nothing in the
+/// production path changes for this measurement.
+#[cfg(windows)]
+fn mem_now() -> (usize, usize, usize) {
+    #[repr(C)]
+    struct Pmc {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set: usize,
+        working_set: usize,
+        quota_peak_paged: usize,
+        quota_paged: usize,
+        quota_peak_nonpaged: usize,
+        quota_nonpaged: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+    #[link(name = "psapi")]
+    extern "system" {
+        fn GetProcessMemoryInfo(h: isize, c: *mut Pmc, cb: u32) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+    }
+    let mut c = Pmc {
+        cb: std::mem::size_of::<Pmc>() as u32,
+        page_fault_count: 0,
+        peak_working_set: 0,
+        working_set: 0,
+        quota_peak_paged: 0,
+        quota_paged: 0,
+        quota_peak_nonpaged: 0,
+        quota_nonpaged: 0,
+        pagefile_usage: 0,
+        peak_pagefile_usage: 0,
+    };
+    // SAFETY: plain FFI call with a correctly sized, initialized struct.
+    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
+    if ok == 0 {
+        return (0, 0, 0);
+    }
+    (c.pagefile_usage, c.working_set, c.peak_working_set)
+}
+
+#[cfg(not(windows))]
+fn mem_now() -> (usize, usize, usize) {
+    let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let kb = |key: &str| -> usize {
+        s.lines()
+            .find(|l| l.starts_with(key))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0)
+            * 1024
+    };
+    (kb("VmData:"), kb("VmRSS:"), kb("VmHWM:"))
+}
 
 fn cache_dir() -> std::path::PathBuf {
     let d = std::path::PathBuf::from(
@@ -179,6 +244,7 @@ fn main() {
     let trace = args.iter().any(|a| a == "--trace");
     let nested = args.iter().any(|a| a == "--nested");
     let epsfloor: Option<f32> = arg_value(&args, "--epsfloor").and_then(|v| v.parse().ok());
+    let memq = args.iter().any(|a| a == "--mem");
 
     let wanted: Vec<String> = {
         // Positional case names: skip flags AND the value that follows a
@@ -364,6 +430,11 @@ fn main() {
                 }
                 c
             });
+            let m0 = mem_now();
+            if memq && slot.is_none() {
+                slot = Some(SolverCache::build(&grid, levels, &problem, &s, eps.clone()));
+            }
+            let m1 = mem_now();
             let t0 = Instant::now();
             let r = match solve_cached(&mut slot, &grid, levels, &problem, &s, eps.clone(), tol, s.max_iter)
             {
@@ -374,6 +445,23 @@ fn main() {
                 }
             };
             let dt = t0.elapsed().as_secs_f64();
+            if memq {
+                let m2 = mem_now();
+                let nodes = (grid.nx + 1) * (grid.ny + 1) * (grid.nz + 1);
+                let solid = grid.solid_count().max(1);
+                let live = active_nodes(&grid).iter().filter(|&&a| a).count().max(1);
+                let hier = m1.0.saturating_sub(m0.0);
+                let total = m2.0.saturating_sub(m0.0);
+                println!(
+                    "           mem: hierarchy {:.1} MB, hierarchy+solve {:.1} MB (private), peak WS {:.1} MB | {:.0} B/solid cell, {:.0} B/padded node, {:.0} B/live DOF (hierarchy+solve)",
+                    hier as f64 / 1e6,
+                    total as f64 / 1e6,
+                    m2.2 as f64 / 1e6,
+                    total as f64 / solid as f64,
+                    total as f64 / nodes as f64,
+                    total as f64 / (3 * live) as f64,
+                );
+            }
             let mut maxu = 0f64;
             for c in r.u.chunks(3) {
                 maxu = maxu.max(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);

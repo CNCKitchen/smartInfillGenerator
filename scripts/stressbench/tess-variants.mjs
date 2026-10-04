@@ -51,5 +51,8 @@ for (const v of variants) {
   ]);
   const file = join(OUTDIR, `${name}.bin`);
   writeFileSync(file, out);
+  // Sidecar: STEP entity id per dense face id (one per line), so a harness
+  // can bind canned BCs by entity id like the app does.
+  writeFileSync(join(OUTDIR, `${name}.faces`), Array.from(p.faceEntityIds).join(String.fromCharCode(10)) + String.fromCharCode(10));
   console.log(`${name}: ${ntri} tris, ${nface} faces, opts ${JSON.stringify(p.opts)} -> ${file}`);
 }

@@ -2453,3 +2453,8 @@ concave regions where two depth samples straddle a thin section; the real
 uneven CAD tessellation behaves like the synthetic ones here; and any printed
 part against an external reference. As a test feature under dec. I it has
 authority over nothing, so these bound the reading, not the design.
+
+
+---
+
+**stressbench log (2026-10-04).** The local surface-stress accuracy benchmark (spec: `reports/Local stress accuracy methods benchmark.md`) lives on branch `stressbench`; results, Stage-0 verdict and reproduction commands are in `docs/stressbench-results.md`. Headline for this document: the §27/§27.6 Ansys-bar percentages hold (Ansys agrees with an in-house extrapolated axisymmetric reference within 0.1–0.8 %); the Kirsch/T2 percentages are ~6.6 points too optimistic (plane-stress Heywood vs a thick plate). No §28 proposal until the Stage-0 decision.

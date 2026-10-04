@@ -117,12 +117,14 @@ pub fn quarter_plate(p: &Plate, nt: usize, step: f64) -> Part {
             let (z0, z1) = (tz * m as f64 / nz as f64, tz * (m + 1) as f64 / nz as f64);
             let (i0, i1) = (inner(k), inner(k + 1));
             // Bore: solid outward normal points AT the axis.
-            tri([i0[0], i0[1], z0], [i1[0], i1[1], z0], [i1[0], i1[1], z1], 2);
-            tri([i0[0], i0[1], z0], [i1[0], i1[1], z1], [i0[0], i0[1], z1], 2);
+            // (θ̂+ẑ)×θ̂ = −r̂ and ẑ×(θ̂+ẑ) = −r̂.
+            tri([i0[0], i0[1], z0], [i1[0], i1[1], z1], [i1[0], i1[1], z0], 2);
+            tri([i0[0], i0[1], z0], [i0[0], i0[1], z1], [i1[0], i1[1], z1], 2);
             let (o0, o1) = (outer(k), outer(k + 1));
             let fo = if o0[1] >= wy - 1e-9 && o1[1] >= wy - 1e-9 { 4 } else { 0 };
-            tri([o0[0], o0[1], z0], [o1[0], o1[1], z1], [o1[0], o1[1], z0], fo);
-            tri([o0[0], o0[1], z0], [o0[0], o0[1], z1], [o1[0], o1[1], z1], fo);
+            // d×(d+ẑ) = d×ẑ points out of the plate for d along the boundary.
+            tri([o0[0], o0[1], z0], [o1[0], o1[1], z0], [o1[0], o1[1], z1], fo);
+            tri([o0[0], o0[1], z0], [o1[0], o1[1], z1], [o0[0], o0[1], z1], fo);
         }
     }
     // Symmetry faces x = 0 (y from a to wy) and y = 0 (x from −a to −lx).
@@ -130,14 +132,21 @@ pub fn quarter_plate(p: &Plate, nt: usize, step: f64) -> Part {
         for m in 0..nz {
             let (z0, z1) = (tz * m as f64 / nz as f64, tz * (m + 1) as f64 / nz as f64);
             let (a0, a1) = (ring(0, j), ring(0, j + 1));
-            tri([a0[0], a0[1], z0], [a1[0], a1[1], z1], [a1[0], a1[1], z0], 3);
-            tri([a0[0], a0[1], z0], [a0[0], a0[1], z1], [a1[0], a1[1], z1], 3);
+            // x = 0: ŷ×(ŷ+ẑ) = +x̂.  y = 0: (−x̂+ẑ)×(−x̂) = −ŷ.
+            tri([a0[0], a0[1], z0], [a1[0], a1[1], z0], [a1[0], a1[1], z1], 3);
+            tri([a0[0], a0[1], z0], [a1[0], a1[1], z1], [a0[0], a0[1], z1], 3);
             let (b0, b1) = (ring(nt, j), ring(nt, j + 1));
-            tri([b0[0], b0[1], z0], [b1[0], b1[1], z0], [b1[0], b1[1], z1], 1);
-            tri([b0[0], b0[1], z0], [b1[0], b1[1], z1], [b0[0], b0[1], z1], 1);
+            tri([b0[0], b0[1], z0], [b1[0], b1[1], z1], [b1[0], b1[1], z0], 1);
+            tri([b0[0], b0[1], z0], [b0[0], b0[1], z1], [b1[0], b1[1], z1], 1);
         }
     }
-    Part { mesh: filasim_core::TriMesh::from_triangles(tris), face }
+    let part = Part { mesh: filasim_core::TriMesh::from_triangles(tris), face };
+    // The analytic-volume guard (surfshell_validate idiom): an inside-out face
+    // poisons the winding number and nothing downstream would say so.
+    let vol = lx * wy * tz - 0.25 * PI * a * a * tz;
+    let sv = crate::geom::signed_volume(&part.mesh);
+    assert!((sv - vol).abs() / vol < 0.005, "quarter plate volume {sv:.3} vs analytic {vol:.3}: a face is wound inside-out");
+    part
 }
 
 /// Reference σ₁ on the bore at (φ, z) from the body-fitted solution.
@@ -253,10 +262,10 @@ pub fn run(id: &str, part: &Part, p: &Plate, nu: f64, hs: &[f64], aligned: bool,
     }
 }
 
-const PANELS: [&str; 5] = ["nearest", "painted", "mapT", "mapF3", "shell"];
+const PANELS: [&str; 5] = ["nearest", "painted", "mapT", "shell", "shellS"];
 
 #[allow(clippy::too_many_arguments)]
-fn image(f: &Fields, work: &Part, feature: &[usize], opts: &ShellOpts, p: &Plate, rsol: &PlateSol, rref: f64, nu: f64, path: &std::path::Path, title: &str) {
+pub fn image(f: &Fields, work: &Part, feature: &[usize], opts: &ShellOpts, p: &Plate, rsol: &PlateSol, rref: f64, nu: f64, path: &std::path::Path, title: &str) {
     let chart = |q: [f64; 3]| -> [f64; 2] { [p.a * (q[1].atan2(q[0]) - 0.5 * PI), q[2]] };
     let (u0, u1, v0, v1) = (0.0, 0.5 * PI * p.a, 0.0, p.tz);
     let mut fmask = vec![false; work.mesh.tris.len()];

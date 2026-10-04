@@ -208,6 +208,31 @@ pub fn run_rung(
         rows.i(&format!("{key}.{m}.path_l2_pct"), path);
         out.push((m.to_string(), e));
     }
+    // Traction residual ‖σ·n‖/σ_ref on the (traction-free) fillet for the
+    // tensor readers — reference-free (the shell is zero by construction).
+    let mut tr = String::new();
+    for m in ["mapT", "mapF3"] {
+        let smp = read(m, &f, &work, &feature, &opts);
+        let mut res = Vec::new();
+        for (k, sm) in smp.iter().enumerate() {
+            if !sm.v.is_finite() {
+                continue;
+            }
+            let n = crate::geom::tri_normal(&work.mesh.tris[feature[k / 3]]);
+            let s6 = sm.s;
+            let t = [
+                s6[0] * n[0] + s6[3] * n[1] + s6[5] * n[2],
+                s6[3] * n[0] + s6[1] * n[1] + s6[4] * n[2],
+                s6[5] * n[0] + s6[4] * n[1] + s6[2] * n[2],
+            ];
+            res.push(100.0 * (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt() / rf.s1);
+        }
+        let (r, mx) = (metrics::rms(&res), metrics::max_finite(&res));
+        rows.i(&format!("{key}.{m}.traction_rms_pct"), r);
+        rows.i(&format!("{key}.{m}.traction_max_pct"), mx);
+        tr.push_str(&format!("{m} RMS {r:.1} % / MAX {mx:.1} %; "));
+    }
+    md.push_str(&format!("\ntraction residual ‖σ·n‖/σ_ref on the fillet: {tr}shell 0 by construction\n"));
     md.push_str(&format!(
         "\nsolve: {} cells ({} solid), {} MGCG iters, {:.2} s solve, {:.2} s voxelize, converged={}\n",
         sv.grid.cell_count(),
@@ -267,7 +292,7 @@ fn path_l2(m: &str, f: &Fields, work: &Part, feature: &[usize], opts: &ShellOpts
     metrics::rms(&d)
 }
 
-const PANEL_METHODS: [&str; 5] = ["nearest", "painted", "mapT", "mapF3", "shell"];
+const PANEL_METHODS: [&str; 5] = ["nearest", "painted", "mapT", "shell", "shellS"];
 
 /// The comparison image: reference + five surface readers on the unrolled
 /// fillet (u = meridional arc length, v = r_small · Δφ), shared banded legend,
@@ -427,14 +452,24 @@ fn image(
     }
     for (k, m) in PANEL_METHODS.iter().enumerate() {
         let col = colors[k];
-        if *m == "shell" {
+        if m.starts_with("shell") {
             let sel: Vec<usize> = tris.clone();
             let sv = surface_values(m, f, &work.mesh, &sel, &fmask, opts);
             for (j, &ti) in sel.iter().enumerate() {
-                let q = chart(centroid(&work.mesh.tris[ti]));
-                if q[1].abs() < 0.6 * h && sv[j][0].is_finite() && q[0] >= u0 && q[0] <= u1 {
-                    let p = pl.px(q[0], sv[j][0].clamp(pl.v0, pl.v1));
-                    cv.rect(p[0] as i64 - 2, p[1] as i64 - 2, p[0] as i64 + 2, p[1] as i64 + 2, col);
+                let t = &work.mesh.tris[ti];
+                // Flat shell: one value per triangle at its centroid; smoothed:
+                // one value per corner at the corner.
+                let pts: Vec<([f64; 2], f64)> = if *m == "shell" {
+                    vec![(chart(centroid(t)), sv[j][0])]
+                } else {
+                    (0..3).map(|k| (chart([t[3 * k] as f64, t[3 * k + 1] as f64, t[3 * k + 2] as f64]), sv[j][k])).collect()
+                };
+                for (q, v) in pts {
+                    if q[1].abs() < 0.6 * h && v.is_finite() && q[0] >= u0 && q[0] <= u1 {
+                        let p = pl.px(q[0], v.clamp(pl.v0, pl.v1));
+                        let r = if *m == "shell" { 2 } else { 1 };
+                        cv.rect(p[0] as i64 - r, p[1] as i64 - r, p[0] as i64 + r + 1, p[1] as i64 + r + 1, col);
+                    }
                 }
             }
         } else {
@@ -468,6 +503,6 @@ fn image(
         let a = pl.px(s, pl.v0);
         cv.line([a[0], a[1]], [a[0], a[1] - 8.0], render::BLACK);
     }
-    cv.text(pl.x0, pl.y0 + pl.h + 6, "S1 ALONG THE PROFILE AT THE HOT-SPOT MERIDIAN (SHELL: TRIANGLES WITHIN 0.6 H)", 1, render::BLACK);
+    cv.text(pl.x0, pl.y0 + pl.h + 6, "S1 ALONG THE PROFILE AT THE HOT-SPOT MERIDIAN (SHELL/SHELLS: ELEMENTS/CORNERS WITHIN 0.6 H)", 1, render::BLACK);
     cv.save_png(path);
 }

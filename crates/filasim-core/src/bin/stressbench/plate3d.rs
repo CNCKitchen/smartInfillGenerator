@@ -123,7 +123,33 @@ pub fn bore_hoop(sol: &PlateSol, p: &Plate, phi: f64, z: f64, e: f64, nu: f64, l
     let cand: Vec<usize> = match lattice {
         Some((cells, lo, h)) => {
             let c = [((pt[0] - lo[0]) / h).floor() as i64, ((pt[1] - lo[1]) / h).floor() as i64, ((pt[2] - lo[2]) / h).floor() as i64];
-            cells.iter().enumerate().filter(|(_, cc)| cc[0] as i64 == c[0] && cc[1] as i64 == c[1] && cc[2] as i64 == c[2]).map(|(i, _)| i).collect()
+            let own: Vec<usize> = cells.iter().enumerate().filter(|(_, cc)| cc[0] as i64 == c[0] && cc[1] as i64 == c[1] && cc[2] as i64 == c[2]).map(|(i, _)| i).collect();
+            if !own.is_empty() {
+                own
+            } else {
+                // The surface point sits in a DROPPED sliver cell (occupancy
+                // < 0.15). Read it from the nearest existing element whose
+                // polynomial extends there (|ξ| ≤ 1.5): the FCM field is that
+                // polynomial, and the sliver's material belongs to it.
+                let mut best: Option<(f64, usize, [f64; 3])> = None;
+                for (i, cc) in cells.iter().enumerate() {
+                    let d = (0..3).map(|k| (cc[k] as i64 - c[k]).abs()).max().unwrap();
+                    if d != 1 {
+                        continue;
+                    }
+                    let x0 = [lo[0] + cc[0] as f64 * h, lo[1] + cc[1] as f64 * h, lo[2] + cc[2] as f64 * h];
+                    let xi = [2.0 * (pt[0] - x0[0]) / h - 1.0, 2.0 * (pt[1] - x0[1]) / h - 1.0, 2.0 * (pt[2] - x0[2]) / h - 1.0];
+                    let out = xi.iter().map(|v| (v.abs() - 1.0).max(0.0)).sum::<f64>();
+                    if out <= 0.5 && best.map_or(true, |b| out < b.0) {
+                        best = Some((out, i, xi));
+                    }
+                }
+                if let Some((_, el, xi)) = best {
+                    let (st, _) = fem3d::stress_at(&sol.mesh, &sol.u, el, xi, e, nu);
+                    return hoop(st, phi);
+                }
+                Vec::new()
+            }
         }
         None => (0..m.elems.len())
             .filter(|&el| {
@@ -239,9 +265,12 @@ fn occupancy(inside: &dyn Fn([f64; 3]) -> bool, lo: [f64; 3], h: f64, c: [usize;
 /// **E0.7 — the order arm on the T2 quarter plate.** Q1 / HEX20 / HEX27 on
 /// the SAME voxel lattice (aligned with the symmetry planes, exact symmetry
 /// constraints), cut cells by the ersatz rule or by FCM sub-cell quadrature of
-/// the exact geometry, σ_θθ read directly AT the bore surface in the cell
-/// that contains it. Graded against the body-fitted 3-D reference and against
-/// Heywood's plane-stress 3.032.
+/// the exact geometry (m³ sub-boxes, α = 1e-4 outside), σ_θθ read directly AT
+/// the bore surface in the cell that contains it. Graded against the
+/// body-fitted 3-D reference and against Heywood's plane-stress 3.032.
+/// h = 0.5 is the specified 5 cells/radius; h = 1 is a trend rung (a 10 c/a
+/// rung needs a ~0.5 M-DOF coarse level the skyline cannot factor — that is
+/// the Stage-2 p-MG-onto-production-MG work).
 pub fn e07(rows: &mut Rows, md: &mut String, e: f64, nu: f64) {
     let p = t2();
     md.push_str(&format!("\n### E0.7 order arm: HEX20/HEX27 vs HEX8 on the T2 voxel lattice (nu = {nu})\n"));
@@ -251,57 +280,99 @@ pub fn e07(rows: &mut Rows, md: &mut String, e: f64, nu: f64) {
         "\nReference peak σθθ = {rref:.4} (GCI {rgci:.3} %); Heywood plane-stress Kt_gross = {heywood:.4} ({:+.2} % vs the 3-D reference)\n\n",
         pct(heywood, rref)
     ));
-    md.push_str("| h (c/a) | element | cut cells | DOF | PCG iters | σθθ peak on bore | vs 3-D ref % | vs Heywood % | σθθ(90°, z=0) | s |\n|---|---|---|---|---|---|---|---|---|---|\n");
+    // Reference profile σθθ(φ) at the mid-plane, finest body-fitted level.
+    let insidet = |_: [f64; 3]| true;
+    let rspec = ElemSpec { gauss_n: 3, sub_m: 1, alpha: 1.0, inside: &insidet };
+    let rsol = solve_mesh(fem3d::extrude(Kind::Hex27, &mesh2d(&p, 4, 6, 2), &zlayers(p.tz, 3, 2, 4.0)), &p, e, nu, &rspec, false);
+    let phis: Vec<f64> = (0..=90).map(|k| 0.5 * PI + 0.5 * PI * k as f64 / 90.0).collect();
+    let ref_prof: Vec<[f64; 2]> = phis.iter().map(|&ph| [(ph - 0.5 * PI).to_degrees(), bore_hoop(&rsol, &p, ph, 0.0, e, nu, None)]).collect();
+    md.push_str("| h (c/a) | element | cut cells | DOF | PCG iters | σθθ peak on bore | vs 3-D ref % | vs Heywood % | σθθ(90°, z=0) | vs ref % | s |\n|---|---|---|---|---|---|---|---|---|---|---|\n");
     let inside = inside_plate(&p);
-    for &h in &[0.5f64, 0.25] {
+    let mut series_data: Vec<(String, Vec<[f64; 2]>)> = Vec::new();
+    for &h in &[1.0f64, 0.5] {
         let lo = [-p.lx, 0.0, 0.0];
         let n = [(p.lx / h).round() as usize, (p.wy / h).round() as usize, (p.tz / h).round() as usize];
-        for (kind, label) in [(Kind::Hex8, "HEX8"), (Kind::Hex20, "HEX20"), (Kind::Hex27, "HEX27")] {
-            for fcm in [false, true] {
-                if h < 0.4 && kind == Kind::Hex20 {
-                    continue; // HEX27 already answers the order question at 10 c/a
+        let variants: [(Kind, &str, bool, usize); 8] = [
+            (Kind::Hex8, "HEX8", false, 4),
+            (Kind::Hex8, "HEX8", true, 4),
+            (Kind::Hex20, "HEX20", false, 4),
+            (Kind::Hex20, "HEX20", true, 4),
+            (Kind::Hex20, "HEX20", true, 8),
+            (Kind::Hex27, "HEX27", false, 4),
+            (Kind::Hex27, "HEX27", true, 4),
+            (Kind::Hex27, "HEX27", true, 8),
+        ];
+        for (kind, label, fcm, subm) in variants {
+            let cellq = |cx: usize, cy: usize, cz: usize| -> Option<Quad> {
+                let o = occupancy(&inside, lo, h, [cx, cy, cz]);
+                if o < 0.15 {
+                    None
+                } else if o >= 1.0 - 1e-12 {
+                    Some(Quad::Full(1.0))
+                } else if fcm {
+                    Some(Quad::Fcm)
+                } else {
+                    Some(Quad::Full(o))
                 }
-                let cellq = |cx: usize, cy: usize, cz: usize| -> Option<Quad> {
-                    let o = occupancy(&inside, lo, h, [cx, cy, cz]);
-                    if o < 0.15 {
-                        None
-                    } else if o >= 1.0 - 1e-12 {
-                        Some(Quad::Full(1.0))
-                    } else if fcm {
-                        Some(Quad::Fcm)
-                    } else {
-                        Some(Quad::Full(o))
-                    }
-                };
-                let (m, cells) = fem3d::voxel_mesh(kind, n, lo, h, &cellq);
-                let ncut = m.quad.iter().filter(|q| !matches!(q, Quad::Full(x) if (*x - 1.0).abs() < 1e-12)).count();
-                let spec = ElemSpec { gauss_n: if kind == Kind::Hex8 { 2 } else { 3 }, sub_m: 4, alpha: 1e-4, inside: &inside };
-                let sol = solve_mesh(m, &p, e, nu, &spec, true);
-                let mut best = f64::MIN;
-                for k in 0..=90 {
-                    let phi = 0.5 * PI + 0.5 * PI * k as f64 / 90.0;
-                    for zi in 0..=8 {
-                        let z = p.tz * zi as f64 / 8.0;
-                        let v = bore_hoop(&sol, &p, phi, z, e, nu, Some((&cells, lo, h)));
-                        if v.is_finite() {
-                            best = best.max(v);
-                        }
+            };
+            let (m, cells) = fem3d::voxel_mesh(kind, n, lo, h, &cellq);
+            let ncut = m.quad.iter().filter(|q| !matches!(q, Quad::Full(x) if (*x - 1.0).abs() < 1e-12)).count();
+            let spec = ElemSpec { gauss_n: if kind == Kind::Hex8 { 2 } else { 3 }, sub_m: subm, alpha: 1e-4, inside: &inside };
+            let sol = solve_mesh(m, &p, e, nu, &spec, true);
+            let mut best = f64::MIN;
+            for &phi in &phis {
+                for zi in 0..=8 {
+                    let z = p.tz * zi as f64 / 8.0;
+                    let v = bore_hoop(&sol, &p, phi, z, e, nu, Some((&cells, lo, h)));
+                    if v.is_finite() {
+                        best = best.max(v);
                     }
                 }
-                let v90 = bore_hoop(&sol, &p, 0.5 * PI, 0.0, e, nu, Some((&cells, lo, h)));
-                let name = format!("{label} {}", if fcm { "FCM" } else { "ersatz" });
-                md.push_str(&format!(
-                    "| {h} ({:.0}) | {name} | {ncut} | {} | {} | {best:.4} | {:+.2} | {:+.2} | {v90:.4} | {:.1} |\n",
-                    p.a / h,
-                    sol.dofs,
-                    sol.iters,
-                    pct(best, rref),
-                    pct(best, heywood),
-                    sol.secs
-                ));
-                println!("  E0.7 h={h} {name}: peak {best:.4} ({:+.2} % vs ref) {} iters {:.1} s", pct(best, rref), sol.iters, sol.secs);
-                rows.i(&format!("E0.7.h{h}.{}.peak_err_pct", name.replace(' ', "_")), pct(best, rref));
+            }
+            let v90 = bore_hoop(&sol, &p, 0.5 * PI - 1e-9, 0.0, e, nu, Some((&cells, lo, h)));
+            // Pointwise error along the bore at mid-plane vs the reference
+            // profile (RMS and worst, % of the reference peak).
+            let mut perr = Vec::new();
+            for (k, &ph) in phis.iter().enumerate() {
+                let v = bore_hoop(&sol, &p, ph, 0.0, e, nu, Some((&cells, lo, h)));
+                if v.is_finite() {
+                    perr.push(100.0 * (v - ref_prof[k][1]) / rref);
+                }
+            }
+            let prms = metrics::rms(&perr);
+            let pworst = perr.iter().fold(0f64, |m, x| if x.abs() > m.abs() { *x } else { m });
+            rows.i(&format!("E0.7.h{h}.{}.path_rms_pct", (if fcm { format!("{label}_FCM_m{subm}") } else { format!("{label}_ersatz") })), prms);
+            let name = format!("{label} {}", if fcm { format!("FCM m{subm}") } else { "ersatz".into() });
+            md.push_str(&format!(
+                "| {h} ({:.1}) | {name} | {ncut} | {} | {} | {best:.4} | {:+.2} | {:+.2} | {v90:.4} | {:+.2} | {:.1} |\n",
+                p.a / h,
+                sol.dofs,
+                sol.iters,
+                pct(best, rref),
+                pct(best, heywood),
+                pct(v90, rref),
+                sol.secs
+            ));
+            println!("  E0.7 h={h} {name}: peak {best:.4} ({:+.2} % vs ref), at 90deg {:+.2} %, path RMS {prms:.2} %, {} iters {:.1} s", pct(best, rref), pct(v90, rref), sol.iters, sol.secs);
+            rows.i(&format!("E0.7.h{h}.{}.peak_err_pct", name.replace(' ', "_")), pct(best, rref));
+            rows.i(&format!("E0.7.h{h}.{}.at90_err_pct", name.replace(' ', "_")), pct(v90, rref));
+            if (h - 0.5).abs() < 1e-9 {
+                let prof: Vec<[f64; 2]> = phis.iter().map(|&ph| [(ph - 0.5 * PI).to_degrees(), bore_hoop(&sol, &p, ph, 0.0, e, nu, Some((&cells, lo, h)))]).collect();
+                series_data.push((name.to_uppercase(), prof));
             }
         }
     }
+    // σθθ(φ) at the mid-plane, h = 0.5, every variant vs the reference.
+    use crate::render::{self, Canvas, Series};
+    let colors: [[u8; 3]; 8] = [[200, 0, 0], [255, 120, 120], [0, 110, 220], [120, 170, 255], [0, 60, 140], [0, 150, 0], [120, 210, 120], [0, 90, 0]];
+    let mut series = vec![Series { label: "REFERENCE (3-D BODY-FITTED)", color: render::BLACK, pts: ref_prof, dots: false, thick: true }];
+    for (k, (lab, pts)) in series_data.iter().enumerate() {
+        series.push(Series { label: lab, color: colors[k % 8], pts: pts.clone(), dots: false, thick: lab.contains("FCM M8") });
+    }
+    let mut cv = Canvas::new(980, 420);
+    cv.text(20, 10, "E0.7 T2 H=0.5 (5 C/A): HOOP STRESS ON THE BORE AT MID-PLANE VS ANGLE FROM THE PEAK LINE", 2, render::BLACK);
+    render::line_plot(&mut cv, 70, 50, 600, 320, (0.0, 90.0), (-1.5, 4.5), &series, "ANGLE FROM PHI = 90 DEG (0 = PEAK, 90 = LOAD AXIS); SIGMA_THETA / SIGMA_GROSS");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/stressbench-img/E0.7_T2_profile.png");
+    cv.save_png(&path);
+    md.push_str("\n![E0.7 profile](stressbench-img/E0.7_T2_profile.png)\n");
 }

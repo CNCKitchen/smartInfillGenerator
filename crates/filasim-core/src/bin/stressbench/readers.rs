@@ -18,7 +18,10 @@
 //! |             | the wasm samplers, as in `kirschbench`)                                |
 //! | `mapT`      | `VoxelRead::shipping`: six components nodal-recovered, THEN principals |
 //! | `mapF3`     | `mapT` with F3 surface recovery                                        |
-//! | `shell`     | §27.6 `shell_stress` on the working-mesh feature triangles             |
+//! | `shell`     | §27.6 `shell_stress` on the working-mesh feature triangles (flat)      |
+//! | `shellS`    | the shell AS THE APP DRAWS IT BY DEFAULT (web `smoothStress: true`):   |
+//! |             | shell on the whole working mesh → `smooth_to_corners` (30° crease) →   |
+//! |             | `corner_values`, read at the feature-face vertices                     |
 
 use crate::geom::{centroid, Part};
 use filasim_core::eps::material_factor;
@@ -27,7 +30,7 @@ use filasim_core::stress::{cell_field_cut, cut_normals, principals, recover_noda
 use filasim_core::surfshell::{shell_stress, ShellOpts};
 use filasim_core::{TriMesh, VoxelGrid};
 
-pub const METHODS: [&str; 7] = ["cells", "cellsF3", "nearest", "painted", "mapT", "mapF3", "shell"];
+pub const METHODS: [&str; 8] = ["cells", "cellsF3", "nearest", "painted", "mapT", "mapF3", "shell", "shellS"];
 
 /// The app's working mesh for a STEP-like import (face ids known):
 /// longest-edge cap at diag/60, 160 k budget (`Model::from_import`).
@@ -286,8 +289,28 @@ pub fn read(method: &str, f: &Fields, work: &Part, feature: &[usize], opts: &She
                 })
                 .collect()
         }
+        "shellS" => {
+            let corner = shell_smoothed(f, work, opts);
+            let mut out = Vec::with_capacity(feature.len() * 3);
+            for &i in feature {
+                let t = &work.mesh.tris[i];
+                for k in 0..3 {
+                    out.push(Sample { p: [t[3 * k] as f64, t[3 * k + 1] as f64, t[3 * k + 2] as f64], v: corner[3 * i + k] as f64, s: [0.0; 6] });
+                }
+            }
+            out
+        }
         other => panic!("unknown method {other}"),
     }
+}
+
+/// The app's default surface reading: shell on every working-mesh triangle,
+/// tensors averaged to the corners (area-weighted, 30° crease), σ₁ per corner.
+pub fn shell_smoothed(f: &Fields, work: &Part, opts: &ShellOpts) -> Vec<f32> {
+    use filasim_core::surfshell::{corner_values, smooth_to_corners, CREASE_COS};
+    let sf = shell_stress(&f.grid, &f.u, &f.active, &work.mesh.tris, opts);
+    let corners = smooth_to_corners(&work.mesh.tris, &sf, CREASE_COS);
+    corner_values(&corners, "s1", opts)
 }
 
 /// Per-vertex (or per-triangle for the shell) values over ALL working-mesh
@@ -314,6 +337,11 @@ pub fn surface_values(method: &str, f: &Fields, mesh: &TriMesh, tris: &[usize], 
                     }
                 })
                 .collect()
+        }
+        "shellS" => {
+            let work = Part { mesh: mesh.clone(), face: vec![0; mesh.tris.len()] };
+            let corner = shell_smoothed(f, &work, opts);
+            tris.iter().map(|&i| [corner[3 * i] as f64, corner[3 * i + 1] as f64, corner[3 * i + 2] as f64]).collect()
         }
         _ => tris
             .iter()

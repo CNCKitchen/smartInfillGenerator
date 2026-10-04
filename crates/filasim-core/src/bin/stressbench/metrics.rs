@@ -51,6 +51,22 @@ pub fn richardson(f1: f64, f2: f64, f3: f64, r: f64) -> Richardson {
         };
     }
     let p = ratio.ln() / r.ln();
+    if p <= 0.0 {
+        // Monotone but DIVERGING (the differences grow): no extrapolation is
+        // meaningful; report like the oscillatory case.
+        return Richardson {
+            f1,
+            f2,
+            f3,
+            r,
+            p,
+            f_ext: f64::NAN,
+            gci_fine: 3.0 * (f1 - f2).abs() / f1.abs().max(1e-300),
+            gci_coarse: f64::NAN,
+            asym: f64::NAN,
+            monotone: false,
+        };
+    }
     let rp = r.powf(p);
     let f_ext = f1 + (f1 - f2) / (rp - 1.0);
     let gci_fine = fs * ((f1 - f2) / f1).abs() / (rp - 1.0);
@@ -144,6 +160,7 @@ pub fn fmt_rich(r: &Richardson) -> String {
             r.asym
         )
     } else {
-        format!("OSCILLATORY f1={:.5} (fine-pair GCI, Fs=3, p=1: {:.4}%)", r.f1, 100.0 * r.gci_fine)
+        let kind = if r.p.is_finite() && r.p <= 0.0 { "DIVERGENT" } else { "OSCILLATORY" };
+        format!("{kind} f1={:.5} (fine-pair GCI, Fs=3, p=1: {:.4}%)", r.f1, 100.0 * r.gci_fine)
     }
 }

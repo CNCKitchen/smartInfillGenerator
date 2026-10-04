@@ -271,7 +271,7 @@ fn grade_method(
     (g, img)
 }
 
-const SMOOTH_METHODS: [&str; 5] = ["nearest", "painted", "mapT", "mapF3", "shell"];
+const SMOOTH_METHODS: [&str; 5] = ["nearest", "painted", "mapT", "shell", "shellS"];
 
 fn solve_part(part: &Part, grid: VoxelGrid, bcs: &[BcSpec], nu: f64) -> (VoxelGrid, Vec<f32>, usize) {
     let s = SolveSettings { e0: E0, nu, tol: 1e-8, max_iter: 4000, ..Default::default() };
@@ -543,5 +543,50 @@ pub fn t6_tilted(rows: &mut Rows, md: &mut String, img_dir: &std::path::Path, nu
         let mn = v.iter().cloned().fold(f64::MAX, f64::min);
         rows.i(&format!("T6.h{h}.{m}.orient_spread_pts"), mx - mn);
         md.push_str(&format!("| {h} | {m} | {:.2} |\n", mx - mn));
+    }
+}
+
+/// Diagnostic for the T1 Lamé ring: hoop stress through the wall (interior
+/// points via the six-component nodal field) against the closed form, plus the
+/// support reactions — separates a global load/BC defect from a boundary
+/// read-back defect.
+pub fn t1_debug() {
+    let nu = 0.3;
+    let (a, b, ht, p) = (10.0f64, 20.0f64, 6.0f64, 1.0f64);
+    let ring = quarter_ring(a, b, ht, 180, 40, 24);
+    for &h in &[1.0f64, 0.5] {
+        let grid = crate::geom::voxelize_aligned(&ring.mesh, h, [0.0, 0.0, 0.0]);
+        let bcs = vec![
+            BcSpec { kind: BcKind::Frictionless, tris: faces(&ring, 2) },
+            BcSpec { kind: BcKind::Frictionless, tris: faces(&ring, 3) },
+            BcSpec { kind: BcKind::Frictionless, tris: faces(&ring, 4) },
+            BcSpec { kind: BcKind::Pressure(-p), tris: faces(&ring, 1) },
+        ];
+        let s = SolveSettings { e0: E0, nu, tol: 1e-8, max_iter: 4000, ..Default::default() };
+        let (pg, levels) = pad_for_levels(&grid, s.max_levels);
+        let asm = assemble(&ring.mesh, &pg, &bcs, None, &s).expect("assemble");
+        let fsum: [f64; 3] = asm.problem.forces.iter().fold([0.0; 3], |acc, (_, f)| [acc[0] + f[0], acc[1] + f[1], acc[2] + f[2]]);
+        let sol = filasim_core::solve_nodes(&pg, levels, &asm.problem, &s).expect("solve");
+        let f = Fields::new(&pg, &sol.u, &pg.scale, E0, nu);
+        println!("
+h={h}: applied force sum {:?} (exact quarter outer: ({:.2}, {:.2}, 0)), iters {}", fsum, b * ht, b * ht, sol.iterations);
+        // Radial displacement at r=b, θ=45°, z=3 vs Lamé u_r(b).
+        let q = -p;
+        let ur = |r: f64| -> f64 {
+            // Lamé, external pressure q (here negative = tension), σ_z = 0.
+            let aa = -q * b * b / (b * b - a * a);
+            let bb = -q * a * a * b * b / (b * b - a * a);
+            ((1.0 - nu) * aa * r + (1.0 + nu) * bb / r) / E0
+        };
+        let th = 0.25 * PI;
+        for &r in &[10.5f64, 12.0, 15.0, 18.0, 19.5] {
+            let pt = [r * th.cos(), r * th.sin(), 3.0];
+            let exact = -q * b * b / (b * b - a * a) * (1.0 + a * a / (r * r));
+            let st = f.tensor_at(pt, false).unwrap_or([f64::NAN; 6]);
+            let (t0, t1) = (-th.sin(), th.cos());
+            let hoop = st[0] * t0 * t0 + st[1] * t1 * t1 + 2.0 * st[3] * t0 * t1;
+            println!("  r={r:5.1}: hoop {hoop:.4} vs exact {exact:.4} ({:+.2} %)", 100.0 * (hoop - exact) / exact);
+        }
+        let _ = ur;
     }
 }

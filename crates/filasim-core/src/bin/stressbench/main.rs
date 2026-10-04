@@ -19,14 +19,18 @@
 //! contract: Q rows fail past `--tol`, I rows never fail).
 
 mod axiref;
+mod cavity;
 mod e0;
 mod fem2d;
+mod fdm;
 mod fem3d;
 mod geom;
+mod le10;
 mod metrics;
 mod plate3d;
 mod platecase;
 mod readers;
+mod reliability;
 mod render;
 mod shaftcase;
 mod smooth;
@@ -55,6 +59,17 @@ fn main() {
         "shaft" => cmd_shaft(&args, &mut rows),
         "e0" => cmd_e0(&args, &mut rows),
         "plate" => cmd_plate(&args, &mut rows),
+        "cases" => cmd_cases(&args, &mut rows),
+        "determinism" => cmd_determinism(&mut rows),
+        "reliability" => {
+            let dir = positional(&args).first().cloned().unwrap_or_else(|| "target/stressbench-geom/abc".into());
+            let mut md = String::new();
+            reliability::run(&mut rows, &mut md, &dir, 300_000.0);
+            let path = out_dir().join("stressbench-out");
+            let _ = std::fs::create_dir_all(&path);
+            std::fs::write(path.join("reliability.md"), md).expect("write md");
+        }
+        "t1debug" => smooth::t1_debug(),
         _ => {
             eprintln!("usage: stressbench <ref-validate|ref-shaft|shaft> [--save tsv | --check tsv]");
             std::process::exit(2);
@@ -367,4 +382,109 @@ fn cmd_plate(args: &[String], rows: &mut Rows) {
     let f = path.join(format!("plate_{}.md", cases.join("_")));
     std::fs::write(&f, md).expect("write md");
     println!("wrote {}", f.display());
+}
+
+/// Determinism: the same solve + readers under rayon pools of 1, 2, 8 and 16
+/// threads, twice at 16; FNV-1a of the displacement bits and of the painted /
+/// shell fields must be identical (metric: determinism hash).
+fn cmd_determinism(rows: &mut Rows) {
+    use filasim_core::surfshell::ShellOpts;
+    let Some(case) = e0::t7_real(0.3) else { return };
+    let load = axiref::ShaftLoad::Shear(50.0);
+    let bcs = shaftcase::bcs_for(&case.part, 60.0, load);
+    let work = readers::working_mesh(&case.part);
+    let feature: Vec<usize> = (0..work.mesh.tris.len()).filter(|&i| work.face[i] == case.fillet_face).collect();
+    let opts = ShellOpts::new(shaftcase::E0, 0.3, None);
+    println!("
+=== determinism: T7real LC2, h = 0.5 and 0.25 ===");
+    let mut md = String::from("
+### Determinism (T7 real, LC2)
+
+| h | threads | u hash | painted hash | shell hash | iters |
+|---|---|---|---|---|---|
+");
+    for &h in &[0.5f64, 0.25] {
+        let mut first: Option<(u64, u64, u64)> = None;
+        let mut all_same = true;
+        let mut u0: Option<Vec<f32>> = None;
+        let mut pk0: Option<(f64, f64)> = None;
+        let mut worst = (0f64, 0f64, 0f64);
+        for &nt in &[1usize, 2, 8, 16, 16] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(nt).build().unwrap();
+            let (hu, hp, hs, it, u, pp, ps) = pool.install(|| {
+                let grid = filasim_core::VoxelGrid::voxelize(&case.part.mesh, h);
+                // Attribute: hash the voxel grid and the ASSEMBLED problem on
+                // their own, so a difference can be pinned on voxelize /
+                // assemble vs the MGCG solve.
+                {
+                    let s = filasim_core::SolveSettings { e0: shaftcase::E0, nu: 0.3, tol: 1e-8, max_iter: 4000, ..Default::default() };
+                    let (pg, _) = filasim_core::pad_for_levels(&grid, s.max_levels);
+                    let asm = filasim_core::attach::assemble(&case.part.mesh, &pg, &bcs, None, &s).expect("assemble");
+                    let mut bits: Vec<f32> = pg.scale.clone();
+                    for &n in &asm.problem.fixed { bits.push(f32::from_bits(n)); }
+                    for (n, f) in &asm.problem.forces { bits.push(f32::from_bits(*n)); for c in f { bits.push(*c as f32); bits.push(((c - (*c as f32) as f64) * 1e9) as f32); } }
+                    for (n, d, k) in &asm.problem.springs { bits.push(f32::from_bits(*n)); for c in d { bits.push(*c as f32); } bits.push(*k as f32); }
+                    println!("    grid+problem hash {:016x}", metrics::hash_f32(&bits));
+                }
+                let sv = shaftcase::solve(&case.part, grid, 0.0, &bcs, 0.3);
+                let f = readers::Fields::new(&sv.grid, &sv.u, &sv.grid.scale, shaftcase::E0, 0.3);
+                let p: Vec<f32> = readers::read("painted", &f, &work, &feature, &opts).iter().map(|s| s.v as f32).collect();
+                let sh: Vec<f32> = readers::read("shell", &f, &work, &feature, &opts).iter().map(|s| s.v as f32).collect();
+                let pmax = p.iter().cloned().fold(f32::MIN, f32::max) as f64;
+                let smax = sh.iter().cloned().fold(f32::MIN, f32::max) as f64;
+                (metrics::hash_f32(&sv.u), metrics::hash_f32(&p), metrics::hash_f32(&sh), sv.iters, sv.u, pmax, smax)
+            });
+            if let (Some(ref a), Some((p0, s0))) = (&u0, pk0) {
+                let umax = a.iter().fold(0f32, |m, x| m.max(x.abs())) as f64;
+                let du = a.iter().zip(&u).map(|(x, y)| (x - y).abs()).fold(0f32, f32::max) as f64 / umax;
+                worst = (worst.0.max(du), worst.1.max(((pp - p0) / p0).abs()), worst.2.max(((ps - s0) / s0).abs()));
+            } else {
+                u0 = Some(u.clone());
+                pk0 = Some((pp, ps));
+            }
+            md.push_str(&format!("| {h} | {nt} | {hu:016x} | {hp:016x} | {hs:016x} | {it} |
+"));
+            println!("  h={h} threads={nt}: u {hu:016x} painted {hp:016x} shell {hs:016x} iters {it} (painted peak {pp:.6}, shell peak {ps:.6})");
+            match first {
+                None => first = Some((hu, hp, hs)),
+                Some(f) => all_same &= f == (hu, hp, hs),
+            }
+        }
+        rows.i(&format!("determinism.T7real.LC2.h{h}.identical"), if all_same { 1.0 } else { 0.0 });
+        rows.i(&format!("determinism.T7real.LC2.h{h}.max_rel_du"), worst.0);
+        rows.i(&format!("determinism.T7real.LC2.h{h}.max_rel_dpeak_painted"), worst.1);
+        md.push_str(&format!("
+h = {h}: worst max|Δu|/max|u| = {:.2e}; worst relative change of the painted peak {:.2e}, of the shell peak {:.2e}
+", worst.0, worst.1, worst.2));
+        println!("  h={h}: worst rel du {:.2e}, painted peak {:.2e}, shell peak {:.2e}", worst.0, worst.1, worst.2);
+        md.push_str(&format!("
+**h = {h}: {}**
+
+| h | threads | u hash | painted hash | shell hash | iters |
+|---|---|---|---|---|---|
+", if all_same { "bit-identical across 1/2/8/16 threads and repeated runs" } else { "NOT bit-identical" }));
+    }
+    let path = out_dir().join("stressbench-out");
+    let _ = std::fs::create_dir_all(&path);
+    std::fs::write(path.join("determinism.md"), md).expect("write md");
+}
+
+/// Further reference cases: `stressbench cases T5 T11`.
+fn cmd_cases(args: &[String], rows: &mut Rows) {
+    let nu: f64 = arg_value(args, "--nu").and_then(|v| v.parse().ok()).unwrap_or(0.35);
+    let which = positional(args);
+    let mut md = String::new();
+    for w in &which {
+        match w.as_str() {
+            "T5" => cavity::t5(rows, &mut md, nu),
+            "T11" => cavity::t11(rows, &mut md, nu),
+            "T10" => le10::t10(rows, &mut md),
+            "T9" => fdm::t9(rows, &mut md, &out_dir().join("stressbench-img"), nu),
+            "hook" => fdm::hook(rows, &mut md, nu),
+            other => eprintln!("unknown case {other}"),
+        }
+    }
+    let path = out_dir().join("stressbench-out");
+    let _ = std::fs::create_dir_all(&path);
+    std::fs::write(path.join(format!("cases_{}.md", which.join("_"))), md).expect("write md");
 }
