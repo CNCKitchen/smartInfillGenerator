@@ -548,6 +548,11 @@ self.onmessage = async (ev: MessageEvent<EngineWorkerRequest>) => {
         reply(msg, values, [values.buffer]);
         return;
       }
+      case "surfaceField": {
+        const values = requireModel().surface_field(msg.kind);
+        reply(msg, values, [values.buffer]);
+        return;
+      }
       case "reactionForces": {
         reply(msg, JSON.parse(requireModel().reaction_forces()));
         return;

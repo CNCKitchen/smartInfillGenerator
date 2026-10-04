@@ -116,7 +116,7 @@ assert(model.original_positions().length === 12 * 9,
   "original (pre-refinement, conforming) soup exposed for viewport edge detection");
 assert(model.body_count() === 1, `single box is one body (got ${model.body_count()})`);
 
-// Multi-body detection: two disconnected boxes in one STL → UI warns that the
+// Multi-body detection: two disconnected boxes in one STL â†’ UI warns that the
 // solver can't connect separate bodies.
 {
   const a = boxStl([0, 0, 0], [10, 10, 10]);
@@ -172,7 +172,7 @@ const disp = model.vertex_displacements();
 assert(disp.length === nTri * 9, "per-vertex displacement buffer");
 
 // Live residual streaming: install the shared progress buffer the way the
-// worker does and re-solve. Regression guard — the sink copied the growing
+// worker does and re-solve. Regression guard â€” the sink copied the growing
 // trace into the full-capacity view, tripping copy_from's dest.len()==src.len()
 // assert and trapping as "unreachable". It must now fill without panicking.
 {
@@ -203,17 +203,17 @@ assert(svmf.length === nTri * 3 && svmf.every((v, i) => Math.abs(Math.abs(v) - v
 assert(fmin(svmf) < 0 && fmax(svmf) > 0, "bending: signed von Mises spans compression + tension");
 const ezzf = model.result_field("ezz");
 assert(ezzf.length === nTri * 3, "strain field per vertex");
-// Safety factor: sigma_t·rel(rho) / sigma_vM, capped at 10 (SF_CAP).
+// Safety factor: sigma_tÂ·rel(rho) / sigma_vM, capped at 10 (SF_CAP).
 const sff = model.result_field("sf");
 assert(sff.length === nTri * 3 && sff.every((v) => Number.isFinite(v) && v > 0 && v <= 10),
   "safety factor field per vertex (finite, positive, capped)");
 assert(fmin(sff) > 1 && fmin(sff) <= 10,
   `min safety factor sensible for a lightly loaded beam (${fmin(sff).toFixed(1)})`);
 
-// --- orientation sweep (DESIGN §15): single-solve pitch/roll layer-SF grid ---
+// --- orientation sweep (DESIGN Â§15): single-solve pitch/roll layer-SF grid ---
 {
   const meta = JSON.parse(model.orientation_sweep_begin([], 15)); // coarse for speed
-  assert(meta.n === 13 && meta.pixels === 169, `15° hemisphere grid is 13×13 (${meta.n})`);
+  assert(meta.n === 13 && meta.pixels === 169, `15Â° hemisphere grid is 13Ã—13 (${meta.n})`);
   assert(meta.cellsKept > 0 && meta.cellsKept <= meta.cellsSeen,
     `prune keeps a sane subset (${meta.cellsKept}/${meta.cellsSeen})`);
   assert(meta.scoredCells <= meta.cellsKept, "ring cells counted apart from scored");
@@ -230,37 +230,37 @@ assert(fmin(sff) > 1 && fmin(sff) <= 10,
   // The scored value ignores the constraint ring, so per pixel it can only be
   // the same or SAFER than the hide-nothing value.
   assert(scored.every((v, i) => v >= all[i] - 1e-6), "scored >= all per pixel");
-  // Flip symmetry: roll −90° and +90° are the same layer plane (n vs −n).
+  // Flip symmetry: roll âˆ’90Â° and +90Â° are the same layer plane (n vs âˆ’n).
   for (let ip = 0; ip < meta.n; ip++) {
     const l = all[ip * meta.n];
     const r = all[ip * meta.n + meta.n - 1];
     assert(Math.abs(l - r) < 1e-4, `flip symmetry at pitch row ${ip} (${l} vs ${r})`);
   }
-  // Center pixel is n = ẑ — the same criterion the sfz field paints, but as a
+  // Center pixel is n = áº‘ â€” the same criterion the sfz field paints, but as a
   // min over ALL cells (interior included), so it can only be <= the
   // surface-sampled field minimum.
   const center = all[Math.floor(meta.pixels / 2)];
   const sfzField = model.result_field("sfz");
   const sfzMin = fmin(sfzField);
   assert(center <= sfzMin + 1e-3, `center pixel ${center.toFixed(3)} <= min sfz ${sfzMin.toFixed(3)}`);
-  // The preview field at n = ẑ IS the sfz field: same criterion, same surface
+  // The preview field at n = áº‘ IS the sfz field: same criterion, same surface
   // sampling (SF is invariant to the display stress-factor choice).
   const previewZ = model.layer_sf_field(0, 0, 1, []);
   assert(previewZ.length === sfzField.length &&
          previewZ.every((v, i) => Math.abs(v - sfzField[i]) < 1e-3 * Math.max(1, sfzField[i])),
     "layer_sf_field(z) matches the sfz result field");
-  // Shear toggle: OFF = pure tension-across-layers — dropping a failure mode
+  // Shear toggle: OFF = pure tension-across-layers â€” dropping a failure mode
   // can only make sfz safer, never more critical.
   model.set_layer_shear(false);
   const sfzNoShear = model.result_field("sfz");
   assert(sfzNoShear.every((v, i) => v >= sfzField[i] - 1e-4),
     "shear off => sfz never more critical");
   model.set_layer_shear(true);
-  // Physics: a cantilever bends about Y, so layers ⊥ X (roll ±90°) see the full
-  // σxx as inter-layer tension — strictly worse than printing flat (n = ẑ).
+  // Physics: a cantilever bends about Y, so layers âŠ¥ X (roll Â±90Â°) see the full
+  // Ïƒxx as inter-layer tension â€” strictly worse than printing flat (n = áº‘).
   let edgeMin = Infinity;
   for (let ip = 0; ip < meta.n; ip++) edgeMin = Math.min(edgeMin, all[ip * meta.n]);
-  assert(edgeMin < center, `layers ⊥ X (${edgeMin.toFixed(2)}) worse than flat (${center.toFixed(2)})`);
+  assert(edgeMin < center, `layers âŠ¥ X (${edgeMin.toFixed(2)}) worse than flat (${center.toFixed(2)})`);
   model.orientation_sweep_end();
   let threw = false;
   try { model.orientation_sweep_rows(0, 1); } catch { threw = true; }
@@ -292,7 +292,7 @@ function decodePaintLeaf(code) {
   const cmf = model.export_color_3mf(
     "vm", lo, hi, steps, JSON.stringify(colors), new Uint8Array());
   assert(cmf.length > 500 && cmf[0] === 0x50 && cmf[1] === 0x4b, "color 3MF export is a zip");
-  // The model/config parts are deflate-compressed — unzip to read them.
+  // The model/config parts are deflate-compressed â€” unzip to read them.
   const parts = unzipSync(cmf);
   const objText = Buffer.from(parts["3D/Objects/object_1.model"]).toString("latin1");
   const projText = Buffer.from(parts["Metadata/project_settings.config"]).toString("latin1");
@@ -329,8 +329,8 @@ function decodePaintLeaf(code) {
     }
   let boundary = 0, nonmanifold = 0;
   for (const n of edgeCount.values()) { if (n === 1) boundary++; else if (n > 2) nonmanifold++; }
-  assert(boundary === 0, `iso-cut export is watertight — 0 boundary edges (${tris.length} tris)`);
-  assert(nonmanifold === 0, `iso-cut export is manifold — 0 over-shared edges`);
+  assert(boundary === 0, `iso-cut export is watertight â€” 0 boundary edges (${tris.length} tris)`);
+  assert(nonmanifold === 0, `iso-cut export is manifold â€” 0 over-shared edges`);
 }
 
 // Tip vertices (x=40) deflect downward; root (x=0) stays.
@@ -375,7 +375,7 @@ JSON.parse(model.solve());
 console.log("ok: frictionless + pressure paths solve");
 
 // Elastic (Winkler) support: springs-only constraint passes the RBM check
-// and solves — no Dirichlet nodes anywhere.
+// and solves â€” no Dirichlet nodes anywhere.
 model.clear_bcs();
 model.add_elastic(sel(2, "min"), 50);
 model.add_force(sel(2, "max"), 0, 0, -5);
@@ -388,7 +388,7 @@ assert(report.ok === true, "elastic springs alone constrain the part");
 console.log("ok: elastic foundation path solves");
 
 // Cylindrical support: the local radial / tangential / axial locks on a fitted
-// cylinder. Own model — a bore needs a cylindrical face, which the beam has not.
+// cylinder. Own model â€” a bore needs a cylindrical face, which the beam has not.
 {
   const cm = new Model(cylinderStl(10, 20, 48), "shaft");
   cm.set_material(2000, 0.3, 1.24, 50, 35);
@@ -408,7 +408,7 @@ console.log("ok: elastic foundation path solves");
   const fit = JSON.parse(cm.fit_cylinder(wall));
   assert(
     fit.ok && Math.abs(fit.radius - 10) < 0.2 && Math.abs(Math.abs(fit.axis[2]) - 1) < 1e-3,
-    `side wall fits ⌀${(2 * fit.radius).toFixed(2)} about Z (residual ${fit.residual.toFixed(4)})`
+    `side wall fits âŒ€${(2 * fit.radius).toFixed(2)} about Z (residual ${fit.residual.toFixed(4)})`
   );
   // Journal-bearing default (radial + axial held, tangential free): the part can
   // still turn about the bore axis, and the pre-solve check must say so.
@@ -420,7 +420,7 @@ console.log("ok: elastic foundation path solves");
     Math.abs(mode.r[2]) > 0.9 * Math.hypot(...mode.r),
     "the reported free motion IS the rotation about the cylinder axis"
   );
-  // All three held ≈ a fixed bore: fully constrained, and it solves.
+  // All three held â‰ˆ a fixed bore: fully constrained, and it solves.
   cm.clear_bcs();
   cm.add_cylindrical(wall, true, true, true);
   cm.add_force(cap, 20, 0, -60);
@@ -463,32 +463,32 @@ model.add_force(sel(0, "max"), 0, 0, -5);
   assert(Array.isArray(ps.residuals) && ps.residuals.length === ps.iterations + 1,
     "printed solve carries the residual trace");
 
-  // ---- DESIGN §22: transversely isotropic infill on the as-printed solve ----
+  // ---- DESIGN Â§22: transversely isotropic infill on the as-printed solve ----
   // Same part, same settings, only the material model differs.
   const psTi = JSON.parse(model.solve_printed(JSON.stringify({
     infillPct: 25, exponent: 1.5, coeff: 1.0, perimeters: 2, lineWidth: 0.45,
     anisotropic: true,
   })));
   assert(psTi.converged && psTi.maxDisplacement > 0, "TI printed solve converges");
-  // Mass is geometry, not stiffness — it must NOT move.
+  // Mass is geometry, not stiffness â€” it must NOT move.
   assert(Math.abs(psTi.massGrams - ps.massGrams) < 1e-6 * ps.massGrams,
     "TI changes stiffness only, not mass");
   // The result must MOVE. Identical values would mean the overlay never
-  // reached the operator — the exact failure the two-field plumbing exists to
+  // reached the operator â€” the exact failure the two-field plumbing exists to
   // prevent, and one that leaves a perfectly converged solve behind.
   const dRel = psTi.maxDisplacement / ps.maxDisplacement - 1;
   assert(Math.abs(dRel) > 1e-5, "TI changes the answer (overlay reaches the operator)");
-  // DIRECTION IS LOAD-PATH DEPENDENT — do not assume "anisotropic = softer".
+  // DIRECTION IS LOAD-PATH DEPENDENT â€” do not assume "anisotropic = softer".
   // This is a cantilever loaded -Z along x: the bending stress is sigma_xx,
   // which is IN-PLANE, so Ep (unchanged) governs it and the softer build axis
   // (Ez/Ep = 0.80) barely participates. What does change is the transverse
   // shear, and measured Gz/Ep = 0.4247 is 15% STIFFER than the isotropic
   // E/(2(1+nu)) = 0.370 this part used to assume. Net: very slightly stiffer.
   assert(dRel < 0,
-    `TI is stiffer here — shear-governed, Gz/Ep 0.425 vs isotropic 0.370 ` +
+    `TI is stiffer here â€” shear-governed, Gz/Ep 0.425 vs isotropic 0.370 ` +
     `(${psTi.maxDisplacement.toFixed(4)} vs ${ps.maxDisplacement.toFixed(4)} mm)`);
   console.log(`   TI printed solve: max |u| ${psTi.maxDisplacement.toFixed(4)} mm ` +
-    `(${(dRel * 100).toFixed(2)}% vs isotropic — shear-governed, see note)`);
+    `(${(dRel * 100).toFixed(2)}% vs isotropic â€” shear-governed, see note)`);
   // The readout must follow the solve: a finite, positive SF field, and no
   // cell driven to zero by an allowable built from the solid share alone.
   const sfTi = model.result_field("sf");
@@ -496,7 +496,7 @@ model.add_force(sel(0, "max"), 0, 0, -5);
     "TI printed SF field sane (no zero-allowable cells)");
   assert(fmin(sfTi) > 0, "TI min SF is positive");
 
-  // ---- DESIGN §24: property sets drive the solve ----
+  // ---- DESIGN Â§24: property sets drive the solve ----
   // Explicitly sending the built-in cubic's constants must be bit-identical
   // to sending none: pins the web-side BUILTIN_CUBIC values to ti::CUBIC, so
   // a drift between the two libraries is a test failure, not a silent physics
@@ -507,8 +507,8 @@ model.add_force(sel(0, "max"), 0, 0, -5);
     tiRatios: { ezEp: 0.8029, gzEp: 0.4247, nuP: 0.2713, nuPz: 0.3651 },
   })));
   assert(psTiExplicit.maxDisplacement === psTi.maxDisplacement,
-    "explicit built-in ratios ≡ none sent (BUILTIN_CUBIC pins ti::CUBIC)");
-  // A DIFFERENT physically-valid set must change the answer — the ratios
+    "explicit built-in ratios â‰¡ none sent (BUILTIN_CUBIC pins ti::CUBIC)");
+  // A DIFFERENT physically-valid set must change the answer â€” the ratios
   // reach the operator, they are not decorative.
   const psTiOther = JSON.parse(model.solve_printed(JSON.stringify({
     infillPct: 25, exponent: 1.5, coeff: 1.0, perimeters: 2, lineWidth: 0.45,
@@ -530,7 +530,7 @@ model.add_force(sel(0, "max"), 0, 0, -5);
     refused = true;
   }
   assert(refused, "non-SPD property set is refused with an error");
-  console.log("   §24 property-set plumbing: builtin-identity, distinct-set, non-SPD refusal OK");
+  console.log("   Â§24 property-set plumbing: builtin-identity, distinct-set, non-SPD refusal OK");
   // Back to isotropic so the checks below compare like with like.
   JSON.parse(model.solve_printed(JSON.stringify({
     infillPct: 25, exponent: 1.5, coeff: 1.0, perimeters: 2, lineWidth: 0.45,
@@ -555,9 +555,9 @@ model.add_force(sel(0, "max"), 0, 0, -5);
   assert(fmin(sfm) >= sfPrintedMin - 1e-6 && fmin(sfz) >= sfPrintedMin - 1e-6,
     `worst SF is the most conservative (m ${fmin(sfm).toFixed(1)}, z ${fmin(sfz).toFixed(1)}, worst ${sfPrintedMin.toFixed(1)})`);
 
-  // ---- DESIGN §20: BC singularity exclusion + Settings Optimizer ----
-  // The `…x` criterion fields carry the SAME values as their base field, with
-  // the zone around rigid supports NaN (the renderer's grey) — the plain field
+  // ---- DESIGN Â§20: BC singularity exclusion + Settings Optimizer ----
+  // The `â€¦x` criterion fields carry the SAME values as their base field, with
+  // the zone around rigid supports NaN (the renderer's grey) â€” the plain field
   // must stay untouched (dec. 7).
   {
     const sfx = model.result_field("sfx");
@@ -569,7 +569,7 @@ model.add_force(sel(0, "max"), 0, 0, -5);
       else if (v < sfxMin) sfxMin = v;
     }
     assert(greyed > 0, `criterion SF greys the clamped face's zone (${greyed} samples)`);
-    // The criterion field is the SMOOTHED one the optimizers reduce — masked
+    // The criterion field is the SMOOTHED one the optimizers reduce â€” masked
     // nodal recovery melts single-cell staircase spikes, so its minimum sits
     // at or above the raw field's. (Equality would mean no smoothing ran.)
     assert(sfxMin >= sfPrintedMin - 1e-4,
@@ -582,7 +582,7 @@ model.add_force(sel(0, "max"), 0, 0, -5);
       "material/layer criterion fields match in length");
   }
 
-  // The search itself: lightest walls × infill that clears a target SF.
+  // The search itself: lightest walls Ã— infill that clears a target SF.
   {
     const t3 = performance.now();
     let pushes = 0;
@@ -607,7 +607,7 @@ model.add_force(sel(0, "max"), 0, 0, -5);
       `= ${sweep.winner?.massGrams.toFixed(1)} g at SF ${sweep.winner?.sf.toFixed(2)} ` +
       `(${sweep.excludedCells} cells excluded near supports)`);
     assert(sweep.walls.length === 7 && sweep.densities.length === 13,
-      "landscape is the 7 × 13 walls/density grid (2–8 perimeters)");
+      "landscape is the 7 Ã— 13 walls/density grid (2â€“8 perimeters)");
     assert(sweep.walls[0] === 2, "a single perimeter is never recommended");
     assert(axes && axes.walls.length === 7 && axes.densities.length === 13,
       "the axes arrive up front so the landscape can draw before any solve");
@@ -622,8 +622,8 @@ model.add_force(sel(0, "max"), 0, 0, -5);
     for (const c of sweep.candidates) {
       const want = Math.max(1, Math.ceil((c.wall * 0.45) / 0.2));
       assert(c.topBottomLayers === want,
-        `shells ceil the wall thickness (${c.wall} walls → ${c.topBottomLayers}, want ${want})`);
-      assert(c.density >= 0.1 - 1e-9 && c.density <= 0.7 + 1e-9, "density stays in the 10–70 % band");
+        `shells ceil the wall thickness (${c.wall} walls â†’ ${c.topBottomLayers}, want ${want})`);
+      assert(c.density >= 0.1 - 1e-9 && c.density <= 0.7 + 1e-9, "density stays in the 10â€“70 % band");
     }
     if (sweep.feasible) {
       assert(sweep.winner.sf >= 2.0, "the delivered settings meet the target");
@@ -632,14 +632,14 @@ model.add_force(sel(0, "max"), 0, 0, -5);
           "no lighter feasible candidate was passed over");
       }
     }
-    // DESIGN §20: the winner is left LIVE so it can be retained as a real,
-    // selectable result — and `criterion_sf` re-scores whatever is live
+    // DESIGN Â§20: the winner is left LIVE so it can be retained as a real,
+    // selectable result â€” and `criterion_sf` re-scores whatever is live
     // WITHOUT re-assembling anything (the bug that made Apply drop the
     // solution it had just verified).
     const crit = JSON.parse(model.criterion_sf("both"));
     assert(Math.abs(crit.sf - sweep.winner.sf) < 1e-6,
       `criterion_sf reproduces the winner's SF (${crit.sf.toFixed(4)} vs ${sweep.winner.sf.toFixed(4)})`);
-    // §17 dec. 4 (2026-07-25): SF_crit IS the minimum of the criterion field —
+    // Â§17 dec. 4 (2026-07-25): SF_crit IS the minimum of the criterion field â€”
     // the 0.2 %-volume trim is gone, so there is no longer a second number to
     // reconcile. `rawMin` must now equal `sf` exactly, on both call paths.
     assert(Math.abs(crit.rawMin - crit.sf) < 1e-9,
@@ -647,7 +647,7 @@ model.add_force(sel(0, "max"), 0, 0, -5);
     assert(Math.abs(crit.rawMin - sweep.rawMin) < 1e-6, "the sweep reports the same minimum");
     assert(crit.riserRatio === null || crit.riserRatio >= 1 - 1e-6,
       `the riser ratio is a climb away from the binding cell (${crit.riserRatio})`);
-    // …and plotting the CRITERION field must show that same minimum: the
+    // â€¦and plotting the CRITERION field must show that same minimum: the
     // number and the picture come from one field (the deviation Stefan hit).
     const sfxField = model.result_field("sfx");
     let plotMin = Infinity;
@@ -662,7 +662,7 @@ model.add_force(sel(0, "max"), 0, 0, -5);
     // Reading a field must not disturb the live solution.
     const sfLive = model.result_field("sf");
     assert(sfLive.length === nTri * 3 && sfLive.every((v) => Number.isFinite(v)),
-      "the winner's own SF field is queryable — it IS a result");
+      "the winner's own SF field is queryable â€” it IS a result");
     const crit2 = JSON.parse(model.criterion_sf("both"));
     assert(crit2.sf === crit.sf, "criterion_sf is read-only (repeatable)");
 
@@ -679,10 +679,10 @@ model.add_force(sel(0, "max"), 0, 0, -5);
     assert(Math.abs(verify.candidates[0].sf - sweep.winner.sf) < 1e-6,
       "re-measuring the winner on the same grid reproduces its SF");
 
-    // DESIGN §20 dec. 8, ceiling probe: an unreachable target must cost ONE
-    // solve — the strongest print in the band settles the whole question.
+    // DESIGN Â§20 dec. 8, ceiling probe: an unreachable target must cost ONE
+    // solve â€” the strongest print in the band settles the whole question.
     assert(sweep.ceilingStop === false, "a reachable target does not stop at the ceiling");
-    // (Band restricted so the ceiling is known to miss on THIS beam — the
+    // (Band restricted so the ceiling is known to miss on THIS beam â€” the
     // solve-budget claim itself is pinned by the core unit test.)
     const hopeless = JSON.parse(model.settings_sweep(
       JSON.stringify({
@@ -709,7 +709,7 @@ model.add_force(sel(0, "max"), 0, 0, -5);
   assert(fullDensity.length === fullPos.length / 3, "element density one value per vertex");
   assert(fullEdges.length > 0 && fullEdges.length % 6 === 0, "voxel mesh edges");
   assert(fullDensity.every((v) => v > 0.5), "uncut hull shows only skin cells (all faces touch the surface)");
-  // Drop the half with x > 20 (three.js plane convention: keep n·p + c >= 0).
+  // Drop the half with x > 20 (three.js plane convention: keep nÂ·p + c >= 0).
   const cutArr = model.voxel_mesh_cut(true, -1, 0, 0, 20, 0.9, 1.0, 25);
   const cutPos = cutArr[0], cutDensity = cutArr[1];
   assert(cutPos.length > 0 && cutPos.length < fullPos.length, "cut mesh is a strict subset");
@@ -734,7 +734,7 @@ model.add_force(sel(0, "max"), 0, 0, -5);
   const after = JSON.parse(model.solve());
   assert(after.converged, "solving works again after the flag clears");
 
-  // Smoothed stress display: same field nodal-averaged + surface-sampled —
+  // Smoothed stress display: same field nodal-averaged + surface-sampled â€”
   // same length, finite everywhere, and averaging never raises the peak.
   model.set_smooth_stress(true);
   const vmSmooth = model.result_field("vm");
@@ -895,7 +895,7 @@ assert(iso[2].length * 3 === iso[0].length, "cutaway carries per-vertex density"
 const threeMf = optModel.export_3mf("orca", new Uint8Array());
 assert(threeMf.length > 500 && threeMf[0] === 0x50 && threeMf[1] === 0x4b, "3MF export is a zip");
 // The part carries the perimeter count from the optimize call (2 above);
-// modifiers override ONLY the infill density — walls inherit from the part.
+// modifiers override ONLY the infill density â€” walls inherit from the part.
 {
   const td = new TextDecoder("latin1");
   const raw = td.decode(threeMf);
@@ -937,12 +937,12 @@ const reimported = new Model(threeMf, "roundtrip");
 assert(reimported.triangle_count() >= 12, "exported 3MF re-imports (part wins by bbox)");
 
 // ---- binary (hollow/solid) mode ----
-// Coarse grid: the point is the pipeline, not the physics here — and it's fast.
-// NOTE: keep this a COARSE grid (~h=1 mm on this 60×12×12 beam). Binary gain vs
-// uniform is strongly positive at h≈1.0 (+31%) and h≈0.5 (+33%) but dips
-// NEGATIVE at h≈0.7 (a narrow, resolution-specific optimizer artifact — likely
-// wall/skin thickness rounding to a bad cell count). res≈8k lands near h=1.0;
-// res≈25k lands on the h≈0.7 pothole and made `gainVsUniform > 0` fail.
+// Coarse grid: the point is the pipeline, not the physics here â€” and it's fast.
+// NOTE: keep this a COARSE grid (~h=1 mm on this 60Ã—12Ã—12 beam). Binary gain vs
+// uniform is strongly positive at hâ‰ˆ1.0 (+31%) and hâ‰ˆ0.5 (+33%) but dips
+// NEGATIVE at hâ‰ˆ0.7 (a narrow, resolution-specific optimizer artifact â€” likely
+// wall/skin thickness rounding to a bad cell count). resâ‰ˆ8k lands near h=1.0;
+// resâ‰ˆ25k lands on the hâ‰ˆ0.7 pothole and made `gainVsUniform > 0` fail.
 const binModel = new Model(boxStl([0, 0, 0], [60, 12, 12]), "beam3");
 const bsel = patchSelector(binModel);
 binModel.set_material(2400, 0.35, 1.24, 50, 35);
@@ -977,7 +977,7 @@ assert(binSummary.gainVsUniform > 0.0, "binary core beats uniform infill");
     "deprecated object-level key never written (Bambu renamed rectilinear -> zig-zag)");
   // DESIGN.md #10 (2026-06): the pattern is pinned at BOTH the object level
   // (the GENERAL sparse_infill_pattern, so the whole part prints in it) AND on
-  // the solid-region modifier — so the key appears at least twice.
+  // the solid-region modifier â€” so the key appears at least twice.
   assert((raw.split("sparse_infill_pattern").length - 1) >= 2,
     "pattern pinned at object level and on the modifier (whole part prints in it)");
   assert(raw.includes('sparse_infill_density" value="100%"'), "solid region modifier at 100%");
@@ -1032,7 +1032,7 @@ console.log("ok: binary mode pipeline (optimize + export)");
   assert(tight[0].length !== masked[0].length,
     `hull follows iso_threshold (${tight[0].length / 9} tris at 0.9)`);
   // Hand-off for a topology run: the KEPT-MATERIAL body on the plate, printed
-  // solid — same body the STL export ships, wrapped as a slicer project.
+  // solid â€” same body the STL export ships, wrapped as a slicer project.
   const solidStl = topo.export_solid_stl();
   const topoMf = topo.export_positioned_3mf("bambu", new Uint8Array(), 1.0, 2, 5, true);
   const raw = new TextDecoder("latin1").decode(topoMf);
@@ -1063,7 +1063,7 @@ const matchSummary = JSON.parse(
     binary: false, solidPattern: null, goal: "match",
   }), (json) => {
     const p = JSON.parse(json);
-    if (p.phase) return; // phase narration — pass counting reads iteration pushes
+    if (p.phase) return; // phase narration â€” pass counting reads iteration pushes
     maxPassSeen = Math.max(maxPassSeen, p.pass);
   })
 );
@@ -1080,8 +1080,8 @@ assert(matchSummary.massGrams < matchSummary.massUniformRefGrams,
   "matched design is lighter than the uniform reference");
 console.log("ok: stiffness-match goal (lighter at equal stiffness)");
 
-// ---- strength goal (DESIGN §17) ----
-// Min material s.t. SF_crit ≥ target. Two runs on one model: an unreachable
+// ---- strength goal (DESIGN Â§17) ----
+// Min material s.t. SF_crit â‰¥ target. Two runs on one model: an unreachable
 // target must take the honest infeasible path (all-at-cap delivery + best
 // achievable + binding diagnosis, NO optimization loop), a reachable one must
 // deliver AT/ABOVE the target with less material than the cap design.
@@ -1116,24 +1116,24 @@ const sfOk = JSON.parse(
   sfModel.optimize(JSON.stringify({ ...sfOpts, sfTarget: sfTargetVal }), () => {})
 );
 console.log(
-  `   strength (feasible): target ${sfTargetVal.toFixed(2)} → SF ${sfOk.sfAchieved.toFixed(2)} at ` +
+  `   strength (feasible): target ${sfTargetVal.toFixed(2)} â†’ SF ${sfOk.sfAchieved.toFixed(2)} at ` +
     `mean ${(sfOk.meanInfill * 100).toFixed(1)}% in ${sfOk.passes} pass(es), ` +
     `${((performance.now() - t4) / 1000).toFixed(1)} s total`
 );
 assert(sfOk.sfFeasible === true, "reachable target is feasible");
 assert(sfOk.sfAchieved >= sfTargetVal - 1e-9,
-  `delivered design meets the target (SF ${sfOk.sfAchieved.toFixed(2)} ≥ ${sfTargetVal.toFixed(2)})`);
+  `delivered design meets the target (SF ${sfOk.sfAchieved.toFixed(2)} â‰¥ ${sfTargetVal.toFixed(2)})`);
 assert(sfOk.meanInfill < 0.7 - 0.02, "feasible delivery saves material vs the cap design");
 assert(Array.isArray(sfOk.sfTrace) && sfOk.sfTrace.length >= 2,
   "pre-flight + passes traced (budget vs SF)");
 assert(sfOk.sfMeasure === "both", "SF measure echoed in the summary");
 console.log("ok: strength goal (SF target met at minimum material; honest infeasibility)");
 
-// ---- frequency goal (DESIGN §26) ----
+// ---- frequency goal (DESIGN Â§26) ----
 // Maximize f1 at a FIXED budget. Unlike match/strength this walks no budget, so
 // the checks are: the same mass is actually spent, the delivered (binned) f1
 // beats an equal-mass uniform print, and the reported numbers are self-
-// consistent. Runs on a cantilever with NO force at all — proving the arm is
+// consistent. Runs on a cantilever with NO force at all â€” proving the arm is
 // genuinely force-free rather than quietly relying on a load being present.
 const fqModel = new Model(boxStl([0, 0, 0], [60, 12, 12]), "beam6");
 const fsel = patchSelector(fqModel);
@@ -1169,7 +1169,7 @@ assert(fq.f1IgnoredLoadCases === 0, "single-case run ignores nothing");
 console.log("ok: frequency goal (f1 maximized at a fixed budget, beats uniform at equal mass)");
 
 // ---- project (.filasim) save / load round-trip ----
-// Orient → optimize → export project → re-import the original file + replay the
+// Orient â†’ optimize â†’ export project â†’ re-import the original file + replay the
 // transform + restore: the design (regions, density, stress eps) and the result
 // displacements must come back identical, with no re-optimization.
 {
@@ -1185,7 +1185,7 @@ console.log("ok: frequency goal (f1 maximized at a fixed budget, beats uniform a
   };
   const pStl = boxStl([0, 0, 0], [50, 10, 10]);
   const pModel = new Model(pStl, "projbeam");
-  // Orient first (90° about Y) — exercises the saved-transform replay. Then set
+  // Orient first (90Â° about Y) â€” exercises the saved-transform replay. Then set
   // up + optimize on the oriented mesh, as the real workflow does.
   pModel.transform(new Float64Array([0, 0, 1, 0, 1, 0, -1, 0, 0, 0, 0, 0]));
   const psel = patchSelector(pModel);
@@ -1235,7 +1235,7 @@ console.log("ok: frequency goal (f1 maximized at a fixed budget, beats uniform a
     "restored optimized displacement matches");
   assert(maxAbsDiff(q.result_field("vm"), vmBefore) < 1e-2 * (1 + maxAbs(vmBefore)),
     "restored stress field matches (eps re-derived)");
-  // Re-export the 3MF from the restored design — the tool's main output survives.
+  // Re-export the 3MF from the restored design â€” the tool's main output survives.
   const reMf = q.export_3mf("orca", new Uint8Array());
   assert(reMf.length > 500 && reMf[0] === 0x50, "restored design re-exports a 3MF");
 
@@ -1252,18 +1252,18 @@ console.log("ok: frequency goal (f1 maximized at a fixed budget, beats uniform a
 }
 console.log("ok: project save / load round-trip (with + without results)");
 
-// ---- per-step optimized evaluation (DESIGN §13): solve_optimized ----
+// ---- per-step optimized evaluation (DESIGN Â§13): solve_optimized ----
 // The Results roster after a multi-load optimize evaluates the ONE optimized
 // design under every load step. solve_optimized must keep that design across BC
 // changes (its stiffness field outlives the live solution) and re-solve under
-// each step's loads — the deflection follows the load, and the result differs.
+// each step's loads â€” the deflection follows the load, and the result differs.
 {
   const so = new Model(boxStl([0, 0, 0], [60, 12, 12]), "stepbeam");
   const ssel = patchSelector(so);
   so.set_material(2400, 0.35, 1.24, 50, 35);
   so.set_resolution(30000);
   so.add_fixed(ssel(0, "min"));
-  so.add_force(ssel(0, "max"), 0, 0, -40); // load A: −Z tip load
+  so.add_force(ssel(0, "max"), 0, 0, -40); // load A: âˆ’Z tip load
   let errored = false;
   try { so.solve_optimized(); } catch (e) { errored = /no optimized design/i.test(String(e)); }
   assert(errored, "solve_optimized errors before any optimization");
@@ -1283,16 +1283,16 @@ console.log("ok: project save / load round-trip (with + without results)");
   const maxU = (a) => { let m = 0; for (let i = 0; i < a.length; i += 3) m = Math.max(m, Math.hypot(a[i], a[i + 1], a[i + 2])); return m; };
 
   // Load A = the optimized load: reproduces the run's primary result AND is
-  // softer than solid — proof it evaluates the OPTIMIZED design, not a re-solve.
+  // softer than solid â€” proof it evaluates the OPTIMIZED design, not a re-solve.
   const sA = JSON.parse(so.solve_optimized());
   assert(Math.abs(sA.maxDisplacement - sum.maxDisplacement) < 0.05 * sum.maxDisplacement + 1e-6,
     `solve_optimized under the optimized load matches the run (${sA.maxDisplacement.toFixed(4)} mm)`);
   assert(sA.maxDisplacement > sum.solidMaxDisp * 1.05, "optimized design is softer than solid");
   const tA = tipMean(so.vertex_displacements());
-  assert(Math.abs(tA.uz) > 3 * Math.abs(tA.uy), "under −Z the tip deflects mainly in Z");
+  assert(Math.abs(tA.uz) > 3 * Math.abs(tA.uy), "under âˆ’Z the tip deflects mainly in Z");
   so.stash_result("optimized::A");
 
-  // Load B = a DIFFERENT step (−Y). Changing BCs normally drops the design; the
+  // Load B = a DIFFERENT step (âˆ’Y). Changing BCs normally drops the design; the
   // kept stiffness field lets solve_optimized re-evaluate it. Result must follow
   // the new load direction and genuinely differ from A.
   so.clear_bcs();
@@ -1300,7 +1300,7 @@ console.log("ok: project save / load round-trip (with + without results)");
   so.add_force(ssel(0, "max"), 0, -40, 0);
   const sB = JSON.parse(so.solve_optimized());
   const tB = tipMean(so.vertex_displacements());
-  assert(Math.abs(tB.uy) > 3 * Math.abs(tB.uz), "under −Y the tip deflects mainly in Y");
+  assert(Math.abs(tB.uy) > 3 * Math.abs(tB.uz), "under âˆ’Y the tip deflects mainly in Y");
   assert(Math.abs(sB.maxDisplacement - sA.maxDisplacement) > 0.02 * sA.maxDisplacement,
     `the two load steps give different results (A ${sA.maxDisplacement.toFixed(4)} vs B ${sB.maxDisplacement.toFixed(4)} mm)`);
   so.stash_result("optimized::B");
@@ -1311,9 +1311,9 @@ console.log("ok: project save / load round-trip (with + without results)");
   assert(Math.abs(maxU(so.activate_result("optimized::B")) - sB.maxDisplacement) < 0.05 * sB.maxDisplacement + 1e-6,
     "stash/activate round-trips for optimized::B");
 
-  // Orientation sweep across load steps (DESIGN §15 dec. 5): folding both
+  // Orientation sweep across load steps (DESIGN Â§15 dec. 5): folding both
   // stashes must equal the per-pixel elementwise MIN of the individual
-  // sweeps — a min over the union of cells is a min of the mins.
+  // sweeps â€” a min over the union of cells is a min of the mins.
   {
     const sweepAll = (ids) => {
       const meta = JSON.parse(so.orientation_sweep_begin(ids, 30));
@@ -1333,7 +1333,7 @@ console.log("ok: project save / load round-trip (with + without results)");
   }
   console.log("ok: orientation sweep folds load steps worst-case");
 
-  // A grid change retires the kept design → clean error (no stale evaluation).
+  // A grid change retires the kept design â†’ clean error (no stale evaluation).
   so.set_resolution(80000);
   let stale = false;
   try { so.solve_optimized(); } catch (e) { stale = /no optimized design|predates the current grid/i.test(String(e)); }
@@ -1341,7 +1341,7 @@ console.log("ok: project save / load round-trip (with + without results)");
 }
 console.log("ok: per-step optimized evaluation (solve_optimized across load steps)");
 
-// ---- acceleration loads + remote point masses (DESIGN §16) ----
+// ---- acceleration loads + remote point masses (DESIGN Â§16) ----
 {
   const accBeam = boxStl([0, 0, 0], [40, 6, 6]);
   const tipMeanUz = (model) => {
@@ -1353,12 +1353,12 @@ console.log("ok: per-step optimized evaluation (solve_optimized across load step
     return n ? uz / n : 0;
   };
   const massT = 1e-4; // 100 g in tonne
-  const g0 = 9810; // 1 g in mm/s²
+  const g0 = 9810; // 1 g in mm/sÂ²
   const F = massT * g0; // 0.981 N
   const r = 80; // CG offset in +x, beyond the 40 mm tip
 
-  // (a) LEVER ARM: a tip mass whose CG is offset r beyond the tip ≡ the
-  //     hand-composed tip force F + transported moment r·F. Material density 0
+  // (a) LEVER ARM: a tip mass whose CG is offset r beyond the tip â‰¡ the
+  //     hand-composed tip force F + transported moment rÂ·F. Material density 0
   //     isolates the mass (no self-weight), so the two solves must match.
   const gm = new Model(accBeam, "massbeam");
   const gsel = patchSelector(gm);
@@ -1379,10 +1379,10 @@ console.log("ok: per-step optimized evaluation (solve_optimized across load step
   const uzFM = tipMeanUz(gm);
   assert(Math.abs(uzFM) > 0.02, `force + moment gives a measurable tip deflection (${uzFM.toFixed(4)} mm)`);
   assert(Math.abs(uzMass - uzFM) < 0.03 * Math.abs(uzFM) + 1e-6,
-    `remote mass ≡ tip force + transported couple (${uzMass.toFixed(4)} vs ${uzFM.toFixed(4)} mm)`);
+    `remote mass â‰¡ tip force + transported couple (${uzMass.toFixed(4)} vs ${uzFM.toFixed(4)} mm)`);
 
   // Lever-arm SANITY: the offset mass bends the tip far more than the same
-  // weight smeared over the face (CG at the patch centre ≈ a pure force).
+  // weight smeared over the face (CG at the patch centre â‰ˆ a pure force).
   gm.clear_bcs();
   gm.set_accel(0, 0, -g0);
   gm.add_fixed(gsel(0, "min"));
@@ -1403,7 +1403,7 @@ console.log("ok: per-step optimized evaluation (solve_optimized across load step
   gb.add_fixed(bsel2(0, "min"));
   gb.set_accel(0, 0, 0);
   const rest = JSON.parse(gb.solve());
-  assert(rest.maxDisplacement < 1e-6, "no acceleration + no load → beam at rest");
+  assert(rest.maxDisplacement < 1e-6, "no acceleration + no load â†’ beam at rest");
   gb.set_accel(0, 0, -g0);
   const grav = JSON.parse(gb.solve());
   assert(grav.maxDisplacement > 1e-5,
@@ -1413,7 +1413,7 @@ console.log("ok: per-step optimized evaluation (solve_optimized across load step
   console.log("ok: acceleration self-weight (per-cell body force)");
 
   // (c) SCHEMA ROUND-TRIP: accel + mass entities survive the .filasim manifest
-  //     (persistence is strictly additive — the container echoes it verbatim).
+  //     (persistence is strictly additive â€” the container echoes it verbatim).
   {
     const pm = new Model(accBeam, "schemabeam");
     const manifest = JSON.stringify({
@@ -1436,9 +1436,9 @@ console.log("ok: per-step optimized evaluation (solve_optimized across load step
   console.log("ok: accel/mass schema round-trip (additive persistence)");
 
   // (d) MODAL INERTIA: a remote point mass adds its inertia to the modal mass
-  //     matrix (DESIGN §16), so a heavy tip payload drags the natural
-  //     frequencies DOWN. Without the wiring, f1 would be unchanged — this
-  //     guards the whole store→worker→wasm→core modal-mass path end to end.
+  //     matrix (DESIGN Â§16), so a heavy tip payload drags the natural
+  //     frequencies DOWN. Without the wiring, f1 would be unchanged â€” this
+  //     guards the whole storeâ†’workerâ†’wasmâ†’core modal-mass path end to end.
   {
     const md = new Model(accBeam, "modalmass");
     const dsel = patchSelector(md);
@@ -1450,33 +1450,33 @@ console.log("ok: per-step optimized evaluation (solve_optimized across load step
     const f1Bare = bare.modes[0].freqHz;
     assert(f1Bare > 0 && Number.isFinite(f1Bare),
       `bare cantilever has a positive f1 (${f1Bare.toFixed(1)} Hz)`);
-    // Bolt a 20 g mass (≈10× the 1.8 g beam) to the free tip. The CG offset is
-    // irrelevant to the modal mass — a translational-DOF mesh can't hold the
-    // offset's rotatory inertia — so any point reproduces the same M.
+    // Bolt a 20 g mass (â‰ˆ10Ã— the 1.8 g beam) to the free tip. The CG offset is
+    // irrelevant to the modal mass â€” a translational-DOF mesh can't hold the
+    // offset's rotatory inertia â€” so any point reproduces the same M.
     md.add_mass(dsel(0, "max"), 40, 3, 3, 2e-5); // 20 g in tonne
     const loaded = JSON.parse(md.modal_analysis(modalOpts, () => {}));
     const f1Load = loaded.modes[0].freqHz;
     assert(f1Load > 0 && Number.isFinite(f1Load),
       `loaded cantilever still solves (${f1Load.toFixed(1)} Hz)`);
     assert(f1Load < 0.7 * f1Bare,
-      `tip mass drags f1 down (${f1Bare.toFixed(1)} → ${f1Load.toFixed(1)} Hz, ` +
-      `×${(f1Load / f1Bare).toFixed(3)})`);
+      `tip mass drags f1 down (${f1Bare.toFixed(1)} â†’ ${f1Load.toFixed(1)} Hz, ` +
+      `Ã—${(f1Load / f1Bare).toFixed(3)})`);
     md.free();
     console.log("ok: modal analysis accounts for remote point-mass inertia");
   }
 
-  // (e) SELF-WEIGHT-DRIVEN OPTIMIZATION (DESIGN §16 dec. 4/10): the optimizer now
-  //     includes acceleration steps — a part optimized under its OWN weight (1 g,
+  // (e) SELF-WEIGHT-DRIVEN OPTIMIZATION (DESIGN Â§16 dec. 4/10): the optimizer now
+  //     includes acceleration steps â€” a part optimized under its OWN weight (1 g,
   //     no external load) must converge, flag the run as self-weight, and expose
   //     each design's own-weight baselines (dec. 10). Exercises the full
-  //     store→worker→wasm→core self-weight optimizer path.
+  //     storeâ†’workerâ†’wasmâ†’core self-weight optimizer path.
   {
     const sw = new Model(boxStl([0, 0, 0], [60, 12, 12]), "selfweightbeam");
     const swsel = patchSelector(sw);
-    sw.set_material(2400, 0.35, 1.24, 50, 35); // real PLA density → real self-weight
+    sw.set_material(2400, 0.35, 1.24, 50, 35); // real PLA density â†’ real self-weight
     sw.set_resolution(20000);
     sw.add_fixed(swsel(0, "min"));
-    sw.set_accel(0, 0, -9810); // 1 g down — the ONLY load is the part's own weight
+    sw.set_accel(0, 0, -9810); // 1 g down â€” the ONLY load is the part's own weight
     assert(JSON.parse(sw.check()).ok, "self-weight cantilever passes the check (accel loads it)");
     const swSummary = JSON.parse(
       sw.optimize(
@@ -1493,23 +1493,23 @@ console.log("ok: per-step optimized evaluation (solve_optimized across load step
       "self-weight optimize produced a design");
     assert(swSummary.meanInfill > 0.2 && swSummary.meanInfill < 0.5,
       `self-weight optimize respects the budget (${(swSummary.meanInfill * 100).toFixed(1)}%)`);
-    // dec. 10: each baseline carries its OWN weight — the uniform + fully-solid
+    // dec. 10: each baseline carries its OWN weight â€” the uniform + fully-solid
     // reference solves both run under their true self-weight and deflect.
     assert(swSummary.uniformMaxDisp > 0 && swSummary.solidMaxDisp > 0,
       "own-weight baselines solve (each design carries its true self-weight)");
     sw.free();
-    console.log("ok: self-weight-driven optimization (DESIGN §16 dec. 4/10)");
+    console.log("ok: self-weight-driven optimization (DESIGN Â§16 dec. 4/10)");
   }
 
-  // (f) RIGID remote-mass mount (DESIGN §16 milestone 4): a rigid boss stiffens
-  //     its mounting patch by tying it to a 6-DOF master at the CG — a NEW solver
+  // (f) RIGID remote-mass mount (DESIGN Â§16 milestone 4): a rigid boss stiffens
+  //     its mounting patch by tying it to a 6-DOF master at the CG â€” a NEW solver
   //     term (penalty rank-6 coupling). The headline risk is convergence: the
   //     MGCG must still converge with the stiff penalty. Both rigid and
   //     deformable mounts must solve; the rigid stress field must be finite/sane.
   {
     const rm = new Model(accBeam, "rigidbeam");
     const rsel = patchSelector(rm);
-    rm.set_material(2000, 0.3, 0, 50, 35); // density 0 → isolate the mass load
+    rm.set_material(2000, 0.3, 0, 50, 35); // density 0 â†’ isolate the mass load
     rm.set_resolution(50000);
     const face = rsel(0, "max"); // +x tip face
     const solveMount = (rigid) => {
@@ -1537,11 +1537,11 @@ console.log("ok: per-step optimized evaluation (solve_optimized across load step
     // Toggling the mount rebuilds the solver hierarchy (rigid changes the
     // operator, not just the RHS), so the two solves are genuinely different runs.
     rm.free();
-    console.log("ok: rigid remote-mass mount solves — penalty converges (DESIGN §16 M4)");
+    console.log("ok: rigid remote-mass mount solves â€” penalty converges (DESIGN Â§16 M4)");
   }
 }
 
-// ---- pre-tessellated import (DESIGN §18): Model.from_mesh ----
+// ---- pre-tessellated import (DESIGN Â§18): Model.from_mesh ----
 // STEP now tessellates in the JS meshStep worker; the engine receives an
 // INDEXED mesh + DENSE per-triangle CAD-face/solid ids via from_mesh. It must
 // land exactly where the bytes path lands (CAD-face segmentation, refinement,
@@ -1549,7 +1549,7 @@ console.log("ok: per-step optimized evaluation (solve_optimized across load step
 // original bytes embedded verbatim, model rebuilt via from_mesh + transform
 // replay, design restored onto it.
 {
-  // Indexed 40×6×6 box: 8 vertices, 12 triangles, one CAD "face" per side,
+  // Indexed 40Ã—6Ã—6 box: 8 vertices, 12 triangles, one CAD "face" per side,
   // outward winding (the winding-number voxelizer needs it).
   const lo = [0, 0, 0], hi = [40, 6, 6];
   const positions = new Float32Array(24);
@@ -1590,7 +1590,7 @@ console.log("ok: per-step optimized evaluation (solve_optimized across load step
   const fmTri = fm.triangle_count();
   assert(fmTri > 5000 && fmTri <= 160_000, `from_mesh refines for display like the bytes path (${fmTri} tris)`);
   assert(fm.body_count() === 1, "from_mesh box is one body");
-  assert(fm.mesh_object_count() === 1, "one solid id → one mesh object");
+  assert(fm.mesh_object_count() === 1, "one solid id â†’ one mesh object");
   const fmBbox = Array.from(fm.bbox());
   assert(Math.abs(fmBbox[3] - 40) < 1e-4, "from_mesh bbox hi.x = 40");
 
@@ -1606,7 +1606,7 @@ console.log("ok: per-step optimized evaluation (solve_optimized across load step
 
   // .step project round-trip, exactly as the web open path performs it: the
   // original STEP text embeds verbatim under model.step; open re-tessellates
-  // (same pinned meshStep + same file-derived opts ⇒ identical arrays) and
+  // (same pinned meshStep + same file-derived opts â‡’ identical arrays) and
   // rebuilds via from_mesh + transform replay, then restores the design.
   const stepText = "ISO-10303-21;\nHEADER;ENDSEC;\nDATA;\n/* fixture stand-in */\nENDSEC;\nEND-ISO-10303-21;\n";
   const stepBytes = new TextEncoder().encode(stepText);
@@ -1643,10 +1643,10 @@ console.log("ok: per-step optimized evaluation (solve_optimized across load step
 }
 console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project round-trip)");
 
-// ---- DESIGN §27: local refinement through the real wasm bundle ----
+// ---- DESIGN Â§27: local refinement through the real wasm bundle ----
 //
 // The Rust tests cover the physics; what this covers is the API surface the
-// browser actually calls — plan, run, hull, field, clear — plus the two rules
+// browser actually calls â€” plan, run, hull, field, clear â€” plus the two rules
 // that are easy to regress from the JS side: the box is priced BEFORE anything
 // is voxelized, and an over-cap request is refused rather than attempted.
 {
@@ -1659,7 +1659,7 @@ console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project
   const st = JSON.parse(m.solve());
   assert(st.converged, "refinement driver solve converged");
 
-  // The mid-span TOP SURFACE of the beam — where a user actually right-clicks,
+  // The mid-span TOP SURFACE of the beam â€” where a user actually right-clicks,
   // and the case the drawn overlay has to handle: the box straddles the skin.
   const bb = Array.from(m.bbox());
   const at = [0.5 * (bb[0] + bb[3]), 0.5 * (bb[1] + bb[4]), bb[5] - 0.05];
@@ -1671,7 +1671,7 @@ console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project
     assert(plan.hi[d] > plan.lo[d] && at[d] >= plan.lo[d] - 1e-9 && at[d] <= plan.hi[d] + 1e-9,
       `box axis ${d} contains the picked point`);
   }
-  // The cap is a refusal, not a silent downgrade (§27 dec. 4).
+  // The cap is a refusal, not a silent downgrade (Â§27 dec. 4).
   const tiny = JSON.parse(m.refine_plan(at[0], at[1], at[2], 32, 8, 1000));
   assert(tiny.overCap === true, "an over-cap box reports overCap instead of shrinking itself");
   let refused = false;
@@ -1714,7 +1714,7 @@ console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project
   assert(spos.length > 0 && spos.length % 9 === 0, "clipped part surface is a triangle soup");
   assert(svals.length * 3 === spos.length && sdisp.length === spos.length,
     "clipped surface carries one value and one displacement per vertex");
-  // §27 dec. 12: cells the reading excludes come back NaN (drawn mask grey), so
+  // Â§27 dec. 12: cells the reading excludes come back NaN (drawn mask grey), so
   // the picture shows exactly the cells the number is allowed to come from.
   const drawn = svals.filter((v) => Number.isFinite(v));
   assert(drawn.length > 0, "the clipped surface has scored cells to draw");
@@ -1738,7 +1738,7 @@ console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project
     }
   }
   assert(outside === 0, `the drawn surface stays inside the box (${outside} stray coords)`);
-  // A box wholly INSIDE the part has no skin to paint — refused here, and the
+  // A box wholly INSIDE the part has no skin to paint â€” refused here, and the
   // front end falls back to the voxel hull rather than showing nothing.
   const deep = JSON.parse(m.local_refine(JSON.stringify({
     x: at[0], y: at[1], z: 0.5 * (bb[2] + bb[5]), halfCells: 3, refine: 2,
@@ -1748,7 +1748,7 @@ console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project
   let noSkin = false;
   try { m.refine_surface("s1"); } catch { noSkin = true; }
   assert(noSkin, "an interior box reports no part surface instead of drawing an empty one");
-  assert(m.refine_hull()[0].length > 0, "…and its voxel hull is still there to fall back on");
+  assert(m.refine_hull()[0].length > 0, "â€¦and its voxel hull is still there to fall back on");
 
   m.clear_refine();
   let gone = false;
@@ -1758,12 +1758,12 @@ console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project
   try { m.refine_surface("s1"); } catch { goneSurf = true; }
   assert(goneSurf, "clear_refine drops the surface overlay too");
 
-  // ---- DESIGN §27.6: the SURFACE-SHELL read-back modes ----
+  // ---- DESIGN Â§27.6: the SURFACE-SHELL read-back modes ----
   //
   // The physics is validated in `tests/surfshell_validate.rs`. What is checked
   // here is the contract the browser depends on: `surface` costs no solve and
   // reports no solve, `both` reports BOTH readings, the shell paints the part
-  // surface, and the drawn ≤ reported invariant survives the new convention.
+  // surface, and the drawn â‰¤ reported invariant survives the new convention.
   const runMode = (mode, half) => JSON.parse(m.local_refine(JSON.stringify({
     x: at[0], y: at[1], z: at[2], halfCells: half ?? 6, refine: 4,
     cellCap: 8_000_000, kind: "s1", mode, printed: null,
@@ -1773,7 +1773,7 @@ console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project
   assert(sur.mode === "surface", "the report echoes the mode it ran");
   assert(sur.solve === null && sur.diag === null,
     "a surface reading solves nothing, and says so instead of inventing a residual");
-  assert(sur.fields.length === 0, "…and reports no CELL fields, having built no sub grid");
+  assert(sur.fields.length === 0, "â€¦and reports no CELL fields, having built no sub grid");
   assert(sur.shell && sur.shell.onSubmodel === false,
     "the shell block is present and knows it read the GLOBAL field");
   const sh1 = sur.shell.fields.find((f) => f.kind === "s1");
@@ -1787,12 +1787,21 @@ console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project
   assert(sur.shell.tractionResidual < 1e-5,
     `the surface stress is traction-free (residual ${sur.shell.tractionResidual.toExponential(2)})`);
   assert(sur.shell.edgeHMean > 0, "the element/cell size ratio is reported");
-  // An over-cap BOX must not block a surface reading — nothing is voxelized.
+  // Rim recovery (RIM_SHIFT) is disclosed, never silent, and never wanders
+  // further than its cap â€” a rim element reports its neighbour's value, so the
+  // count and the distance have to reach the card.
+  assert(Number.isFinite(sur.shell.shifted) && sur.shell.shifted >= 0,
+    `rim elements read after a nudge are reported (${sur.shell.shifted})`);
+  assert(sur.shell.shiftMax >= 0 && sur.shell.shiftMax <= 1.0,
+    `no element wandered past the rim-shift cap (max ${sur.shell.shiftMax.toFixed(2)} h)`);
+  assert(sur.shell.shifted > 0 || sur.shell.shiftMax === 0,
+    "a zero shift count means zero distance travelled");
+  // An over-cap BOX must not block a surface reading â€” nothing is voxelized.
   const surBig = runMode("surface", 32);
   assert(surBig.shell.trisOk > 0, "a surface reading ignores the cell cap (it voxelizes nothing)");
 
   // The overlay is the part surface carrying the SHELL values, and the hull is
-  // refused — there is no sub grid to draw.
+  // refused â€” there is no sub grid to draw.
   const ssurf = m.refine_surface("s1");
   assert(ssurf[0].length > 0 && ssurf[1].length * 3 === ssurf[0].length,
     "the shell paints the part surface, one value per vertex");
@@ -1804,7 +1813,7 @@ console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project
   assert(both.mode === "both" && both.solve !== null && both.diag !== null,
     "'both' solves the box and reports the solve");
   assert(both.shell && both.shell.onSubmodel === true,
-    "…and reads the shell off the SUB grid, not the global one");
+    "â€¦and reads the shell off the SUB grid, not the global one");
   assert(both.fields.length === 3 && both.shell.fields.length === 3,
     "'both' reports the cell reading AND the surface reading");
   assert(both.diag.driverSlip < 5e-3,
@@ -1818,8 +1827,79 @@ console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project
     "the drawn shell peak sits at or below the reported one");
 
   m.clear_refine();
+
+  // ---- DESIGN Â§27.6: the WHOLE-MODEL surface reading ----
+  //
+  // The physics is validated in Rust. What is checked here is the contract the
+  // viewport depends on: the field is sized like `result_field` (so the renderer
+  // needs no new path), BC patches come back blank, smoothing actually changes
+  // the values, and the shell reading is a DIFFERENT number from the cell one.
+  const cells = m.result_field("s1");
+  const whole = m.surface_field("s1");
+  assert(whole.length === cells.length,
+    `surface field is sized like the cell field (${whole.length} vs ${cells.length})`);
+  const finite = whole.filter((v) => Number.isFinite(v));
+  assert(finite.length > 0, "the surface field has values to draw");
+  assert(finite.length < whole.length,
+    `BC patches and unreadable elements are blank, not painted (${whole.length - finite.length} masked)`);
+  // The mask is NaN, so any consumer scanning this field for a legend range
+  // MUST compare (`if (v < min)`) rather than reduce with Math.min, which
+  // propagates NaN: one masked vertex would otherwise blank the legend and
+  // flatten the whole part to a single color. Pin both halves of that.
+  {
+    let lo = Infinity, hi = -Infinity;
+    for (const v of whole) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    assert(Number.isFinite(lo) && Number.isFinite(hi) && hi > lo,
+      `a comparison scan reads a finite legend range (${lo.toFixed(3)} .. ${hi.toFixed(3)})`);
+  }
+  // Every triangle of the fixed patch and the loaded patch must be blank: the
+  // closure is sigma.n = 0, which is exactly false where a traction or a
+  // reaction is applied.
+  {
+    const bcTris = [...sel(0, "min"), ...sel(0, "max")];
+    let painted = 0;
+    for (const t of bcTris) {
+      for (let v = 0; v < 3; v++) if (Number.isFinite(whole[3 * t + v])) painted++;
+    }
+    assert(painted === 0, `no BC-attached triangle is painted (${painted} were)`);
+  }
+  // Same solve, same geometry, different physics â€” if these matched, the chip
+  // would be switching nothing.
+  const peak = (a) => a.reduce((x, y) => (Number.isFinite(y) ? Math.max(x, y) : x), -Infinity);
+  assert(Math.abs(peak(whole) - peak(cells)) > 1e-3,
+    "the surface reading differs from the cell reading");
+
+  // Smoothing must actually reach this path â€” it did not in the refinement
+  // overlay, which is flat by construction.
+  m.set_smooth_stress(false);
+  const flat = m.surface_field("s1");
+  m.set_smooth_stress(true);
+  const smooth = m.surface_field("s1");
+  assert(flat.length === smooth.length, "smoothing does not change the field size");
+  let differ = 0;
+  for (let i = 0; i < flat.length; i++) {
+    if (Number.isFinite(flat[i]) && Number.isFinite(smooth[i]) && Math.abs(flat[i] - smooth[i]) > 1e-6) differ++;
+  }
+  assert(differ > 0, `smooth_stress changes the surface field (${differ} vertices moved)`);
+  // Flat is per ELEMENT: the three corners of a triangle are identical. Smoothed
+  // is per corner, so they generally are not â€” that IS the smoothing.
+  let flatEqual = 0;
+  let smoothVaries = 0;
+  for (let t = 0; t < flat.length / 3; t++) {
+    const [a, b, c] = [flat[3 * t], flat[3 * t + 1], flat[3 * t + 2]];
+    if (Number.isFinite(a) && a === b && b === c) flatEqual++;
+    const [x, y, z] = [smooth[3 * t], smooth[3 * t + 1], smooth[3 * t + 2]];
+    if (Number.isFinite(x) && (x !== y || y !== z)) smoothVaries++;
+  }
+  assert(flatEqual > 0, "unsmoothed elements are flat (one value per triangle)");
+  assert(smoothVaries > 0, `smoothed elements vary across their corners (${smoothVaries} triangles)`);
+  // The peak must not GROW under smoothing â€” averaging can only shave an
+  // extreme. If it grows, the smoothing is extrapolating, not averaging.
+  assert(peak(smooth) <= peak(flat) * (1 + 1e-4),
+    `smoothing does not inflate the peak (${peak(smooth).toFixed(3)} vs ${peak(flat).toFixed(3)})`);
+
   m.free();
 }
-console.log("ok: local refinement (DESIGN §27) through the wasm API");
+console.log("ok: local refinement + whole-model surface reading (DESIGN Â§27) through the wasm API");
 
 console.log("\nALL SMOKE TESTS PASSED");

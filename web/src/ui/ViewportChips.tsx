@@ -7,7 +7,13 @@
 
 import { useShallow } from "zustand/shallow";
 import { resultIsSolidBody } from "../engine/FieldServer";
-import { useStore, resultStale, type ViewMode, type ResultKind } from "../store";
+import {
+  surfaceResultBlockedReason,
+  useStore,
+  resultStale,
+  type ViewMode,
+  type ResultKind,
+} from "../store";
 import { isIsotropic, RESULT_FIELDS } from "../types";
 import { format } from "../units";
 
@@ -56,6 +62,8 @@ export function ViewportChips() {
       strainPeakMPa: s.strainPeakMPa,
       setStrainLayer: s.setStrainLayer,
       resultSurface: s.resultSurface,
+      /** §27.6 — null when the surface reading is available, else why not. */
+      surfaceBlocked: surfaceResultBlockedReason(s),
       setResultSurface: s.setResultSurface,
       resultField: s.resultField,
       setResultField: s.setResultField,
@@ -265,6 +273,25 @@ export function ViewportChips() {
                 title="Results on the analysis voxel mesh — exact nodal displacements, per-cell field values"
               >
                 Voxels
+              </button>
+              {/* DESIGN §27.6. A different READING, not just a different place
+                  to draw — so the tooltip leads with what changes and with the
+                  measured caveat, and the button is gated on the three
+                  conditions the closure needs (STEP import, a stress field, no
+                  section cut). */}
+              <button
+                className={s.resultSurface === "surface" ? "on" : ""}
+                onClick={() => void s.setResultSurface("surface")}
+                disabled={s.surfaceBlocked !== null}
+                title={
+                  s.surfaceBlocked ??
+                  "Stress computed ON the CAD surface (traction-free), not sampled off the cells. " +
+                    "Measured 2-3x closer at print resolution; it does NOT converge, so at high " +
+                    "resolution the cell reading wins. Loads, supports and unreadable elements are greyed. " +
+                    "The reported safety factor still comes from the cells."
+                }
+              >
+                Surface
               </button>
             </div>
           )}

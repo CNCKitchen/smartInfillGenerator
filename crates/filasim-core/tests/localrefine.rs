@@ -28,7 +28,13 @@ use filasim_core::submodel::{self, PrintedSpec, RefineRequest};
 use filasim_core::{pad_for_levels, SolveSettings, TriMesh, VoxelGrid};
 
 const E0: f64 = 2400.0;
-const NU: f64 = 0.35;
+/// Matches the Ansys reference of `docs/verification-manual.md` §7.12, which
+/// `shipping_path_stepped_bar_fillet` compares against. E is free (stress is
+/// independent of it for a homogeneous isotropic body under any mix of traction
+/// and displacement BCs); ν is NOT — it enters the fillet's own stress state.
+/// This read 0.35 until 2026-08-03, which put a systematic in every number
+/// quoted against the 108.23 reference.
+const NU: f64 = 0.3;
 const CELL_CAP: usize = 12_000_000;
 
 // ---------------------------------------------------------------- mesh builders

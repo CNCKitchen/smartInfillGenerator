@@ -461,6 +461,13 @@ export class EngineClient {
     return this.call({ op: "resultField", kind });
   }
 
+  /** DESIGN §27.6 — the same field read on the CAD surface itself (traction-free
+   *  closure) instead of sampled off the cells. Same length and layout as
+   *  `resultField`, so the renderer is unchanged. */
+  surfaceField(kind: string): Promise<Float32Array> {
+    return this.call({ op: "surfaceField", kind });
+  }
+
   /** Support reactions of the live analysis solution, in `setBcs` push order
    *  (`null` entries are loads). Read-only — no solve, nothing invalidated. */
   reactionForces(): Promise<(ReactionForce | null)[]> {

@@ -117,6 +117,10 @@ export interface EngineRequests {
   resmooth: { iters: number };
   setIsoThreshold: { threshold: number; smoothIters: number };
   resultField: { kind: string };
+  /** DESIGN §27.6 — the whole-model SURFACE reading: stress computed on the CAD
+   *  triangles with σ·n = 0 imposed. Same layout as `resultField` (one value per
+   *  soup vertex), NaN on BC patches and wherever the shell could not read. */
+  surfaceField: { kind: string };
   peelField: { kind: "peel" | "peelshear" };
   peelMap: { kind: "peel" | "peelshear" };
   inherentStrainVoxels: { layerMax: number; shrinkXy: number; shrinkZ: number };
@@ -283,6 +287,7 @@ export interface EngineResponses {
   resmooth: { regions: OptRegion[] };
   setIsoThreshold: { regions: OptRegion[] };
   resultField: Float32Array;
+  surfaceField: Float32Array;
   peelField: Float32Array;
   peelMap: { positions: Float32Array; values: Float32Array };
   inherentStrainVoxels: {
@@ -333,6 +338,20 @@ export interface EngineResponses {
   refineOverlay: RefineOverlay;
   clearRefine: void;
 }
+
+/** Which surface the RESULTS view paints, and with which reading.
+ *
+ *  - `stl`     — the part's smooth surface, carrying the CELL field sampled onto
+ *                it. The long-standing default.
+ *  - `voxel`   — the analysis hull, exact nodal displacements, per-cell values.
+ *  - `surface` — DESIGN §27.6: stress computed ON the CAD triangles with
+ *                σ·n = 0 imposed. Same geometry as `stl`, a DIFFERENT physical
+ *                quantity — which is why it carries its own field cache and
+ *                cannot share one with `stl`.
+ *
+ *  `surface` is offered only on a STEP import, only for stress/SF fields, and
+ *  never while a section plane is cutting (the closure is false on a cut face). */
+export type ResultSurface = "stl" | "voxel" | "surface";
 
 /** How a local refinement reads the stress (DESIGN §27.6).
  *
@@ -422,6 +441,12 @@ export interface RefineShell {
   skippedSliver: number;
   /** Dropped for want of a fully-active displacement sample at depth. */
   skippedUnsupported: number;
+  /** Read only after a sideways nudge along the surface (rim elements, whose
+   *  probe runs parallel to a NEIGHBOURING face's staircase). They report the
+   *  stress a fraction of a cell away, so a sharp edge reads slightly low. */
+  shifted: number;
+  /** Largest nudge actually used, in cells. */
+  shiftMax: number;
   /** Element edge length in units of the cell size. Well under ~0.2 and the
    *  elements differentiate inside one cell; well over ~2 and they average
    *  across cells and wash the peak out. */

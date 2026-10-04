@@ -87,7 +87,7 @@ const MODES: { id: RefineMode; label: string; title: string }[] = [
     id: "both",
     label: "Both",
     title:
-      "Re-solve the box, then read the surface off its field — resolution and true surface together.",
+      "Re-solve the box, then read the surface off its field. NOTE: measured against the Ansys fillet reference, the surface reading overshoots by 10-20% on a refined mesh — this is the least trustworthy combination at a stress concentration. Use it to compare, not to quote.",
   },
 ];
 
@@ -129,8 +129,8 @@ function shellReading(f: RefineShellField, mode: RefineMode) {
       )}
       <div className="refinequote">
         {mode === "surface"
-          ? "Read off the GLOBAL solution — the staircase is gone, but a feature the analysis mesh cannot resolve still is not resolved."
-          : "Read off the refined box — resolution and true surface together."}{" "}
+          ? "Read off the GLOBAL solution, at print resolution — where this reading is measurably closer than the cells at a concentration."
+          : "Read off the REFINED box — the range where the surface reading was measured to overshoot by 10–20 %. Treat as an upper bound."}{" "}
         Solid wall material, traction-free surface: on an as-printed result this reads above the
         cell field by design.
       </div>
@@ -539,6 +539,27 @@ export function RefineCard() {
                     <b>
                       {shell.skippedSliver.toLocaleString()} slivers,{" "}
                       {shell.skippedUnsupported.toLocaleString()} unsupported
+                    </b>
+                  </div>
+                )}
+                {/* Rim elements read a fraction of a cell along the surface
+                    because their own probe runs parallel to a neighbouring
+                    face's staircase. Disclosed rather than hidden: it is the
+                    one place the reading is a NEIGHBOUR's, so a sharp edge
+                    comes back slightly low. */}
+                {shell.shifted > 0 && (
+                  <div
+                    className="refinerow small"
+                    title={
+                      "Elements on a rim (where two CAD faces meet) cannot be read where they " +
+                      "stand — the voxel hull has retreated from the surface there. They are " +
+                      "read after sliding along their own face by the distance shown. A sharp " +
+                      "edge therefore reads slightly low."
+                    }
+                  >
+                    <label>Read off-rim</label>
+                    <b>
+                      {shell.shifted.toLocaleString()} · up to {shell.shiftMax.toFixed(2)} h
                     </b>
                   </div>
                 )}

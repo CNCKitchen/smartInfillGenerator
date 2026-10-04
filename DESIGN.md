@@ -2002,7 +2002,7 @@ CAD surface it covers.
 
 | Test | What it pins | Measured |
 |---|---|---|
-| `shipping_path_stepped_bar_fillet` | The ACTUAL product entry point (`submodel::refine` from a triangle mesh, through `assemble`, the cut-face driver and the scored read-back) on the Ansys-referenced bar. Asserts, in order of what would actually break: the driver LANDS, the cut faces AGREE, and the peak MOVES. | Driver slip **1.3 × 10⁻⁵**, cut-face agreement **13.0 %**. σ₁ at the fillet: global **−43.4 %** vs Ansys → refined **−22.1 %**, from 11 240 driven nodes on a 259 k-cell box. |
+| `shipping_path_stepped_bar_fillet` | The ACTUAL product entry point (`submodel::refine` from a triangle mesh, through `assemble`, the cut-face driver and the scored read-back) on the Ansys-referenced bar. Asserts, in order of what would actually break: the driver LANDS, the cut faces AGREE, and the peak MOVES. | Driver slip **1.3 × 10⁻⁵**, cut-face agreement **13.0 %**. σ₁ at the fillet: global **−43.6 %** vs Ansys → refined **−20.3 %**, from 11 240 driven nodes on a 259 k-cell box. (Re-measured 2026-08-03 at **ν = 0.3**, matching the reference; the test ran ν = 0.35 until then, which is a defect — see §27.6. It moved the refined figure by ~1.8 points, so the original −43.4 / −22.1 stands qualitatively.) |
 | `printed_walls_match_a_global_fine_solve` | The only available validation of the WALLS-RESOLVED run — the headline number, which has no external reference. A printed bar refined h/4 around a point vs the same bar solved GLOBALLY at h/4 with the same print settings. Also the guard on `classify_cells_open`: with the flag off, the box grows a fake wall across its cut faces and this drifts. | Refinement **29.182** vs global-fine **29.814** → **−2.1 %**. Attribution: walls account for **+0.3 %** over the inherit run. (Was −1.0 % / +1.4 % before the per-face `open` fix of 2026-08-03; this box shares four of its faces with the grid boundary, so it was previously solving without the part's own top and side skin.) |
 | `box_faces_keep_the_parts_own_shells_and_cut_the_rest` | Which box faces are artificial cuts (dec. 5, amended). A printed block clicked on its BOTTOM face: the box runs into the grid floor, so `open = [t,t,t,t,f,t]`, the bottom sub-row must be **all shell** (the part's real bottom layers) and the z ceiling — a genuine cut mid-part — must grow **none**. Runs unignored (0.3 s). | 324 / 324 bottom cells shell; 0 / 324 at the ceiling. |
 | `regbench --check` | The global path is untouched. | **PASS** — every quality metric **+0.000 %**. |
@@ -2155,31 +2155,110 @@ orientation story but a boundary-cell story; and the shell's own error flattens
 out around 2.5 %, a floor set by the voxelized geometry (a staircased cylinder
 has the wrong second moment), which no read-back can remove.
 
-**Ansys stepped bar, σ₁ at the 1 mm fillet** (reference 108.23 MPa, case 7.12
-LC2), all four readings over the same box:
+**Ansys stepped bar, σ₁ at the 1 mm fillet** (case 7.12; ν = 0.3 both codes).
+`shell_h_ladder_on_the_ansys_fillet` walks the mesh ladder, because a single
+mesh cannot tell an answer from a zero crossing — and here it is a zero crossing:
 
-| | cells | shell (max) | shell (99.9th) |
-|---|---|---|---|
-| global h = 0.5 | 60.98 (−43.7 %) | **106.06 (−2.0 %)** | 104.28 (−3.6 %) |
-| submodel h = 0.125 | 86.08 (−20.5 %) | 122.95 (+13.6 %) | 118.06 (+9.1 %) |
+| h (cells/r_f) | cells (7.12) | shell max | shell 99.9th | shell 99th |
+|---|---|---|---|---|
+| 1.0 (1) | −60.3 % | −24.8 % | −25.9 % | −28.9 % |
+| 0.5 (2) | −41.1 % | **−0.4 %** | −3.4 % | −16.6 % |
+| 0.25 (4) | −29.4 % | +10.4 % | +7.3 % | −8.1 % |
+| 0.125 (8) | −18.0 % | +18.6 % | +11.7 % | −4.0 % |
 
-**This refutes the prediction the feature was scoped on.** The expectation was
-that the shell could not move the fillet reading, because it differentiates the
-same displacement field and adds no resolution. It moves it from −43.7 % to
-−2.0 % *on the coarse solve* — which says the coarse displacement field
-contained the fillet all along and almost the entire −43.7 % was **read-back
-error at the boundary**, not missing resolution. That is consistent with why F3
-exists, and it is the most useful thing measured here.
+LC3 (torsion — pure shear at the root) does not converge at all: +19.9, +24.1,
++15.9, +17.2 across the same ladder.
 
-It is not, however, a claim that the shell is simply more accurate. It
-**overshoots on the finer mesh** (+9…+14 % at h/4), so the −2.0 % is partly
-cancellation and the sequence is not converging on 108 from below. A third test,
-`shell_on_a_submodel_matches_the_closed_form`, was added to localize the blame:
-the same cantilever refined at mid-span where nothing concentrates reads **3.13 %
-mean vs the closed form**, i.e. the same as shell-on-global. So reading a driven
-box is unbiased and the fillet's overshoot belongs to the fillet — a peak whose
-value is genuinely mesh-sensitive — rather than to the mode. Anyone quoting the
-h/4 surface number should treat it as an upper bound.
+**Two claims made when this shipped were wrong, and the ladder is what caught
+them.**
+
+The first draft of this section read the h = 0.5 number (−2.0 % then, −0.4 %
+with ν corrected) as evidence that the shell had recovered the fillet from the
+coarse solve. It had not. The cell read-back converges *from below* as h shrinks;
+the shell **crosses zero at h ≈ 0.5 and settles +12…+19 % high**. The excellent
+number is the sequence passing through the reference on its way up, and quoting
+it was the exact error `round_cantilever…`'s h-refinement assertion exists to
+prevent — applied to the smooth case but not, at first, to the concentration.
+
+The second was the framing of **Both** as "resolution and true surface
+together." An h/4 box puts the shell precisely in the range where it overshoots,
+so Both is the *least* trustworthy combination on a concentration, not the most.
+
+**What survives, and it is not nothing.** Production cell sizes are set by the
+print — h ≈ 0.45…0.9 on this part. In that range the cell read-back is −41…−60 %
+and the shell is −25…0 %. Both err low (unconservative), and the shell errs far
+less. On a SMOOTH surface (`round_cantilever…`) the shell is 2.4–3.4 % and
+converges properly. So the honest statement is: **at production resolution the
+shell is markedly closer on this fillet, but it is differently wrong rather than
+right, and it must not be h-refined toward.**
+
+`shell_on_a_submodel_matches_the_closed_form` still holds — the same cantilever
+refined at mid-span where nothing concentrates reads 3.13 % mean, the same as
+shell-on-global — so reading a *driven box* is unbiased. The overshoot belongs to
+the concentration, not to the submodel driver.
+
+#### A second concentration, and a thin wall — the generalization tests
+
+`hole_in_a_plate_second_concentration` asks whether the overshoot is a property
+of the method or of that one fillet. Ø10 hole in a 120 × 60 × 6 plate under
+tension, reference = Howland `Kt_net` = 2.573 on the ligament:
+
+| cells/radius | cells | shell |
+|---|---|---|
+| 5 | −28.3 % | −3.0 % |
+| 10 | −10.2 % | +12.7 % |
+| 20 | **−0.6 %** | **+18.1 %** |
+
+**Same +18 %, different topology.** The bias is the method's. And note what the
+cell column does that the fillet's could not: given enough cells per feature it
+**converges to the reference**. At 20 cells/radius the shipping read-back is
+−0.6 % and the shell is +18.1 % — so at adequate resolution the cells are right
+and the shell is wrong. The fillet case only looked different because 8
+cells/r_f is not adequate resolution.
+
+`thin_wall_tube_is_honest_about_what_it_cannot_read` (V&V 7.4's geometry, Ø20 ×
+2 mm) was expected to be the killer for whole-model use — two depth samples do
+not obviously fit in a 2-cell wall. **It is not a problem:** 100 % element
+coverage at 2, 4 and 8 cells of wall, 1.6–1.7 % error against `σ = M·y/I`,
+against 1.7–5.4 % for the cells. The nodes bounding a thin wall are still
+*active*, so `sample_full` keeps its support. The worry was unfounded.
+
+Two mesh bugs in that plate builder are worth recording because the guards
+caught them and nothing else would have: both vertical walls were wound
+inside-out (caught by an analytic-volume assertion — a bore wound outward
+voxelizes as a solid plate and no downstream number complains), and the bore was
+not subdivided through the thickness, making every element an aspect-36 sliver
+that `surfshell` correctly dropped, leaving nothing to read. The reference itself
+was also wrong at first: the Howland polynomial is `Kt_net`, not `Kt_gross` — it
+falls below 3 as the hole grows, which is impossible for a gross-referred
+factor.
+
+#### The cell-side candidate, and why the STEP gate is load-bearing
+
+`surfstress.rs` gained two `Recovery` variants to test whether the depth
+extrapolation could be done on cells, with no tessellation and therefore no gate
+— which would also have fixed the interior and the reported safety factor.
+**D1** (strain at 0.5 h / 1.5 h below the surface, extrapolated, solid modulus)
+and **D2** (D1 + σ·n = 0). Case 7.12 LC2:
+
+| h | mean (today) | cut+surf-rec | D1 | D2 |
+|---|---|---|---|---|
+| 1.0 | −60.3 % | −85.4 % | −24.3 % | −29.4 % |
+| 0.5 | −41.1 % | −51.0 % | +14.6 % | +14.6 % |
+| 0.25 | −29.4 % | −36.0 % | +24.0 % | +23.3 % |
+| 0.125 | −18.0 % | −22.6 % | **+35.3 %** | **+35.2 %** |
+
+They **diverge upward** — implied Kt reaches 2.14–2.55 against a true 1.58–1.86.
+The reason is the thing the shell does that they cannot: a shell discards
+`∂u/∂n` and replaces it with the traction condition, while D1/D2 keep the full
+gradient including the component that is worst at a boundary, then amplify its
+noise by the extrapolation's 1.58× lever before a max is taken. Discarding that
+component needs a surface tangent frame; a tangent frame needs a tessellation.
+**So the STEP gate is not incidental — it is what makes the method possible.**
+
+Incidentally confirmed: `cut+surf-rec` (F3) is worse than the plain mean at every
+mesh on this case, by 10–25 points — an independent reason for the §27.5 /
+case 7.14 decision to default `surface_recovery` off.
 
 Also gated: `regbench --check` **PASS, every quality metric +0.000 %** (the
 `sf_from_stress` extraction out of `sf_cells_ti` is bit-identical), 124 core lib
@@ -2189,9 +2268,188 @@ reports none, an over-cap box does not block it (nothing is voxelized), the
 shell refuses to fake a voxel hull, `both` reports both readings, and the
 drawn ≤ reported invariant survives the new convention.
 
+#### The REAL tessellation — `roundbarwithstep.step` through meshStep
+
+Everything above used a `revolve()` mesh built in the test: 240 even divisions,
+uniform triangles, no CAD face boundaries. A real import is none of those.
+`real_step_tessellation_vs_ansys` runs the actual file through the app's own
+path (`web/scripts/tessellate-step.mjs` → `roundbar.bin`, 24 346 triangles, 6
+CAD faces, fillet = the torus face at 1 985 elements) and compares the two
+readings a user can actually obtain: **map on STL** — the shipping default (F1,
+no F3, mean nodal recovery, sampled at the STL vertices, i.e. literally the
+painted field) — and the shell.
+
+| LC | h (cells/r_f) | map on STL | shell |
+|---|---|---|---|
+| axial | 1.0 (1) | −36.5 % | **−21.6 %** |
+| bending | 1.0 (1) | −52.4 % | **−28.9 %** |
+| torsion | 1.0 (1) | −34.5 % | **+9.6 %** |
+| axial | 0.5 (2) | −24.3 % | **−5.2 %** |
+| bending | 0.5 (2) | −35.8 % | **−11.0 %** |
+| torsion | 0.5 (2) | −18.9 % | **+8.7 %** |
+| axial | 0.25 (4) | −19.6 % | **−8.1 %** |
+| bending | 0.25 (4) | −24.6 % | **−9.6 %** |
+| torsion | 0.25 (4) | −8.0 % | +10.1 % |
+| axial | 0.125 (8) | −11.7 % | **+5.3 %** |
+| bending | 0.125 (8) | −16.4 % | **+5.0 %** |
+| torsion | 0.125 (8) | **−1.3 %** | +6.6 % |
+
+**On the real mesh the shell is better at 10 of 12 points, and the runaway
+overshoot does not appear** — bending goes −28.9 → +5.0 % across the ladder
+instead of the synthetic mesh's −24.8 → +18.6 %. Torsion sits at a stable ~+8 %
+rather than +16…+24 %. At print resolution (h ≈ 0.5 here) the shell is a factor
+of 2–3 closer in every load case.
+
+`coarser_elements_lower_the_shell_peak` was written to explain that gap and
+**failed to**. Coarser surface elements do lower the reading monotonically
+(+18.6 % at edge/h = 0.91 → +3.1 % at 7.19, one solve, four tessellations), but
+that trend is confounded with coarse elements simply not resolving where the
+peak is — and, decisively, it does not fit: the synthetic mesh at edge/h = 1.82
+reads +17.8 % while meshStep's at edge/h = 2.06 reads +5.0 %. Same ratio, 13
+points apart. **Why a real adaptive tessellation reads better is not
+established.** It matters, because every synthetic number in this section is
+therefore a pessimistic bound on what the product actually does, and the two
+concentration ladders above should be read in that light.
+
+#### 27.6b Whole-model surface reading — the third viewport chip (built 2026-08-03)
+
+`resultSurface` gains **`"surface"`** beside `stl` and `voxel`
+([ViewportChips.tsx](web/src/ui/ViewportChips.tsx)), backed by
+`Model::surface_field(kind)`, which runs `surfshell::shell_stress` over the whole
+mesh and returns one value per soup vertex — the same layout `result_field`
+produces, so the renderer is unchanged and the scene draws it on the STL
+geometry.
+
+**Gated on three conditions, all from the physics** (`surfaceResultBlockedReason`
+is the single predicate the chip, the setter and the auto-fallback all use, so
+they cannot drift): a STEP import; a stress or safety-factor field; and **no
+section plane** — the closure is `σ·n = 0`, true on an outer surface and false on
+a cut face, where it reads ~0.35× the truth. Changing the field or opening a
+section while it is active falls back to `stl` in `pushScalarField`, the funnel
+every such change already passes through.
+
+**What is blanked, and why it is one rule.** Elements the shell could not read
+(slivers, no fully-active support at depth) plus **every triangle carrying a load
+or support** and the §17/§20 singularity zone around a rigid one. A pressure face
+could in principle be projected onto its known traction (`project_traction`
+takes `t̄`), but a support's traction is a REACTION, not an input — there is no
+honest value there, so both get the mask-grey the criterion fields already use.
+BC membership is exact (`bcs[i].tris` index the working mesh), not a geometric
+radius.
+
+**Smoothing, which the refinement overlay deliberately does not do.**
+`surfshell::smooth_to_corners` area-weights the element TENSORS onto welded
+vertices and derives the scalar afterwards — σ₁ and von Mises are nonlinear, so
+averaging the scalar would report a state no stress tensor produces. It is
+evaluated **per corner** with a 30° crease (`CREASE_COS`), so a CAD feature edge
+stays sharp instead of being blurred across a real discontinuity. Follows the
+global `smooth_stress` toggle; its own cache (`surfFieldCache`) is separate from
+the STL one because the two hold different physical quantities on identical
+geometry, and a shared cache would paint the cell field and call it the surface
+reading.
+
+**One bug worth keeping.** The first version masked AFTER smoothing, so a
+support's singular stress dragged its neighbours up while itself vanishing. The
+smoke test caught it on an invariant that is free to assert and hard to argue
+with: **σ₁ is convex, so `σ₁(mean) ≤ max σ₁` — smoothing can never raise the
+peak.** It read 21.982 against an unsmoothed 21.682. Masked elements are now
+retired from the field before anything averages, which is the same rule
+`refine_field` states for cells.
+
+**The blank fringe along edges, and why the obvious fix was wrong (2026-08-04).**
+Elements were reading nothing in a thin band wherever two CAD faces meet. The
+obvious diagnosis — the voxel hull retreats from the CAD surface at a convex
+edge (by up to `√3/2·h` at a corner), so the `DEPTH = (0.5, 1.5)` probe never
+reaches full support — is **wrong**, and the ladder says so flatly:
+
+| h = 0.5 | unread | fillet peak | vs Ansys |
+|---|---|---|---|
+| depth (0.5, 1.5) | 111 | 96.32 | −11.0 % |
+| depth (1.0, 2.0) | 111 | 79.45 | −26.6 % |
+| depth (1.5, 2.5) | 111 | 56.38 | −47.9 % |
+| depth (2.5, 3.5) | 111 | 48.85 | −54.9 % |
+
+Identical at every depth and every h — deeper probing recovers **zero** while
+destroying the reading it does reach (the leading extrapolation error is
+`≈ ½·ε''·d₁·d₂`, so `(2.5, 3.5)` carries 23× the truncation of `(0.5, 1.5)`).
+
+The diagnosis that survives contact: every refused element is on a **rim**, and
+the boundary refusing it belongs to the NEIGHBOURING face. An end-cap triangle
+at the outer rim of the round bar has the cap's normal, so the probe travels
+along the axis — away from the cap, and straight down the cylinder it is
+touching. The probe runs *parallel* to the staircase that is refusing it, which
+no depth escapes. Every one of the 111 sat at r ≈ 5.93 on a bar of radius 6.
+
+The fix is therefore sideways, not deeper: [`RIM_SHIFT`](crates/filasim-core/src/surfshell.rs)
+translates the element rigidly within its own tangent plane — eight directions,
+quarter-cell radii, nearest hit wins. Measured on the real import: **111 → 0
+unread at every h, the largest shift ever needed is 0.25 h, and the referenced
+fillet peak does not move a digit** (96.32 → 96.32). Raising the cap to 2 h
+changes nothing, because the search takes the nearest hit.
+
+Two invariants make it a measurement rather than a fudge, both worth keeping:
+the shift is the same for BOTH depth samples (so their difference is still
+purely normal and the extrapolation is untouched), and the same for all THREE
+vertices (a rigid translation — a per-vertex shift would deform the triangle and
+manufacture strain, the same trap `sample_full` exists to avoid). It invents
+nothing: an element with no material behind it in any direction still comes back
+blank. The residual honesty cost is that a genuinely sharp convex rim reports
+the value just off the edge, so an edge concentration reads slightly low — which
+is why the count and the largest shift used are surfaced on the card
+(`shifted` / `shiftMax`) instead of being swallowed.
+
+**A second one, on the consuming side.** The mask is `NaN`, and `NaN` propagates
+through `Math.min` — so the legend scan in [FieldServer.ts](web/src/engine/FieldServer.ts)
+returned `NaN…NaN` the moment one triangle was blanked, and every vertex
+normalized to the low end: a uniformly blue part with a live, correct hover
+readout (the picker indexes the array directly and never sees the range). Range
+scans over a maskable field must COMPARE (`if (v < min)`), never reduce with
+`Math.min`; the other three scans in that file already did, and the same fix
+went into `ColorManager`'s auto-range fallback. `smoke-wasm.mjs` now pins that a
+comparison scan of `surface_field` reads a finite range. The surface reading
+also does **not** take the volumetric widening the cell surfaces do: those
+interior extremes are a different convention, and with sections blocked in this
+mode they would only compress the shell scale toward a number nothing on screen
+shows.
+
+#### Verdict (2026-08-03, after the full bench)
+
+**Where it belongs, in one line: a warning light at print resolution, never an
+answer, and never whole-model.**
+
+| regime | cells | shell | use |
+|---|---|---|---|
+| smooth surface, any h | 1.7–23 % | **1.6–3.4 %**, converges | shell is simply better |
+| concentration on a REAL import, print h | −19…−52 % | **−5…−29 %** | shell 2–3× closer |
+| concentration on a REAL import, refined | −1…−16 % | +5…+10 % | comparable; different signs |
+| concentration, SYNTHETIC fine tessellation | −0.6…−18 % | +13…+19 % | cells win — but see above |
+
+The last row is the pessimistic bound, not the product. On the geometry the app
+actually imports, the shell is better at 10 of 12 measured points and never
+worse than −29 %, where the painted field reaches −52 %.
+
+What has NOT been shown is that the shell converges. It doesn't: it settles at
++5…+10 % on the real mesh and +13…+19 % on synthetic ones, while the cell path
+keeps improving with h. So the shell is **better at print resolution and worse
+asymptotically**, and the crossover is somewhere around 4–8 cells per feature.
+
+On the question this bench was built to answer (2026-08-03, Stefan: "does it
+make sense to use the same approach for the whole model"): **as a display option,
+yes — as a replacement for the painted cell field, no.** Whole-model painting
+would be markedly closer at the resolution parts are actually meshed at, which is
+a real gain. But it would also disagree with the dock's safety factor, which is
+read from cells, and the disagreement grows exactly where a user refines to
+check. Ship it as a toggle beside the current painting, not instead of it, and
+leave dec. I alone.
+
+`Both` remains the weakest mode on the synthetic evidence, though the real mesh
+softens that — its h/4 box lands near the crossover rather than deep in an
+overshoot.
+
 **Not covered, deliberately.** Anisotropic surface material (dec. B fixes it
 solid by decision, so a wall printed at an angle to the surface is not modelled);
-concave regions where two depth samples straddle a thin section; and the
-extreme-value behaviour of the peak on meshes much finer than h, which is
-reported rather than solved. As a test feature under dec. I it has authority over
-nothing, so these bound the reading, not the design.
+concave regions where two depth samples straddle a thin section; the real
+`roundbarwithstep.step` tessellation from meshStep, which would test whether an
+uneven CAD tessellation behaves like the synthetic ones here; and any printed
+part against an external reference. As a test feature under dec. I it has
+authority over nothing, so these bound the reading, not the design.

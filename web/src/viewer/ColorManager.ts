@@ -290,9 +290,17 @@ export class ColorManager {
       } else {
         min = Infinity;
         max = -Infinity;
+        // Comparisons, not Math.min/max: masked samples are NaN (painted grey
+        // above) and NaN propagates through Math.min, which would collapse the
+        // whole scale. An all-masked field falls back to a flat [0, 0].
         for (let i = 0; i < values.length; i++) {
-          min = Math.min(min, values[i]);
-          max = Math.max(max, values[i]);
+          const v = values[i];
+          if (v < min) min = v;
+          if (v > max) max = v;
+        }
+        if (!Number.isFinite(min) || !Number.isFinite(max)) {
+          min = 0;
+          max = 0;
         }
         if (signed) {
           const m = Math.max(Math.abs(min), Math.abs(max), 1e-12);

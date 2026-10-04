@@ -126,6 +126,25 @@ enum Recovery {
     /// mean recovery. THIS is the shipping wasm read-back path — `cell_field_cut`
     /// → `recover_surface` → `recover_nodal`, as wired in `Model::cell_values_opt`.
     CutSurface,
+    /// **D1 — depth-extrapolated STRAIN.** The cell-side analogue of §27.6's
+    /// surface shell, and the candidate this sweep exists to judge.
+    ///
+    /// The shell's measured advantage came not from its triangles but from
+    /// *where* it samples: the strain is read at two depths below the surface
+    /// where the trilinear support is fully active, and extrapolated back. That
+    /// needs no tessellation at all — the displacement field is the primary
+    /// solution variable and its gradient is defined at any point. So: sample
+    /// `∇u` at `p − 0.5h·n` and `p − 1.5h·n`, extrapolate the strain tensor
+    /// linearly to the surface, apply the constitutive at the SOLID modulus.
+    ///
+    /// If this lands near the shell, the STEP gate is unnecessary and the fix
+    /// belongs in the cell path — where it would also improve the interior and
+    /// the reported safety factor.
+    NormalStrain,
+    /// **D2 — D1 plus the traction-free closure** (`σ·n = 0` at the sample
+    /// point). Separating the two isolates which half of §27.6 is doing the
+    /// work: the depth extrapolation, or the closure.
+    NormalStrainProjected,
 }
 
 impl Recovery {
@@ -136,9 +155,22 @@ impl Recovery {
             Recovery::SprProjected => "SPR+proj",
             Recovery::Cut => "cut-decoupled",
             Recovery::CutSurface => "cut+surf-rec",
+            Recovery::NormalStrain => "D1 depth-strain",
+            Recovery::NormalStrainProjected => "D2 depth+free",
         }
     }
+
+    /// Does this mode read the DISPLACEMENT field directly at sample time,
+    /// rather than interpolating a pre-built nodal stress field?
+    fn from_displacement(self) -> bool {
+        matches!(self, Recovery::NormalStrain | Recovery::NormalStrainProjected)
+    }
 }
+
+/// Sampling depths for [`Recovery::NormalStrain`], in cells below the surface.
+/// Mirrors `surfshell::DEPTH` — the two must stay equal or the comparison
+/// between the cell candidate and the shell stops being like-for-like.
+const DEPTH: (f64, f64) = (0.5, 1.5);
 
 /// The h-refinement case (B′) is the expensive one — ~107 min, ~13 GB — so it
 /// carries only the modes that can change its verdict: production, and the two
@@ -158,10 +190,26 @@ struct SurfaceStress {
     /// nodal σ interleaved, Voigt order [xx, yy, zz, xy, yz, zx]
     nodal: Vec<f32>,
     mode: Recovery,
+    /// The displacement field and its active mask — kept only for the D1/D2
+    /// modes, which differentiate `u` at sample time instead of interpolating a
+    /// pre-built stress field. Empty otherwise, so the other modes cost nothing.
+    u: Vec<f32>,
+    active: Vec<bool>,
 }
 
 impl SurfaceStress {
     fn new(grid: &VoxelGrid, u: &[f32], mode: Recovery) -> Self {
+        // D1/D2 never build a nodal stress field — they read `u` directly — so
+        // skip the six cell-field evaluations and the recovery entirely.
+        if mode.from_displacement() {
+            return Self {
+                grid: grid.clone(),
+                nodal: Vec::new(),
+                mode,
+                u: u.to_vec(),
+                active: active_nodes(grid),
+            };
+        }
         let eps = material_factor(grid, &grid_eps(grid));
         let kinds = [
             FieldKind::Sxx,
@@ -202,16 +250,123 @@ impl SurfaceStress {
             ];
             recover_nodal_spr(grid, &refs)
         };
-        Self { grid: grid.clone(), nodal, mode }
+        Self { grid: grid.clone(), nodal, mode, u: Vec::new(), active: Vec::new() }
     }
 
-    /// Sample and, for `SprProjected`, enforce `σ·n = 0` at the point.
+    /// Sample and, for the projecting modes, enforce `σ·n = 0` at the point.
     fn sigma_on_free_surface(&self, p: [f64; 3], n: [f64; 3]) -> Option<[f64; 6]> {
+        if self.mode.from_displacement() {
+            return self.sigma_depth_extrapolated(p, n);
+        }
         let mut s = self.sigma(p)?;
         if self.mode == Recovery::SprProjected {
             project_traction(&mut s, n, [0.0; 3]);
         }
         Some(s)
+    }
+
+    /// D1/D2: strain at two depths below the surface, linearly extrapolated back
+    /// to it, then the constitutive — and for D2 the traction-free closure.
+    ///
+    /// The depth is the whole point. A sample ON the surface sits in a cut cell
+    /// whose trilinear support is partly inactive; renormalizing over what is
+    /// left gives an extrapolation whose bias varies from point to point, and
+    /// differencing two of them (which is what a gradient is) turns that
+    /// variation into strain that is not in the solution. `strain_full` refuses
+    /// a partly-supported point outright for exactly that reason.
+    fn sigma_depth_extrapolated(&self, p: [f64; 3], n: [f64; 3]) -> Option<[f64; 6]> {
+        let (da, db) = DEPTH;
+        let at = |d: f64| {
+            self.strain_full([
+                p[0] - d * self.grid.h * n[0],
+                p[1] - d * self.grid.h * n[1],
+                p[2] - d * self.grid.h * n[2],
+            ])
+        };
+        let (ea, eb) = (at(da)?, at(db)?);
+        // Exact for any strain linear in depth — which covers bending, the case
+        // that matters. One depth alone would shave a bending peak by d/R.
+        let (wa, wb) = (db / (db - da), da / (db - da));
+        let e: Vec<f64> = (0..6).map(|c| wa * ea[c] - wb * eb[c]).collect();
+        // SOLID modulus: the surface of a part is solid material, and the
+        // occupancy-scaled cell stiffness is an ersatz that does not apply to it.
+        let lam = E0 * NU / ((1.0 + NU) * (1.0 - 2.0 * NU));
+        let mu = E0 / (2.0 * (1.0 + NU));
+        let tr = e[0] + e[1] + e[2];
+        let mut s = [
+            lam * tr + 2.0 * mu * e[0],
+            lam * tr + 2.0 * mu * e[1],
+            lam * tr + 2.0 * mu * e[2],
+            mu * e[3],
+            mu * e[4],
+            mu * e[5],
+        ];
+        if self.mode == Recovery::NormalStrainProjected {
+            project_traction(&mut s, n, [0.0; 3]);
+        }
+        Some(s)
+    }
+
+    /// Strain (Voigt, engineering shears) from the trilinear displacement
+    /// interpolant at an arbitrary point. Returns `None` unless EVERY node
+    /// carrying weight is active — see `sigma_depth_extrapolated`.
+    fn strain_full(&self, p: [f64; 3]) -> Option<[f64; 6]> {
+        let g = &self.grid;
+        let (mx, my, mz) = (g.nx + 1, g.ny + 1, g.nz + 1);
+        let f = [
+            (p[0] - g.origin[0]) / g.h,
+            (p[1] - g.origin[1]) / g.h,
+            (p[2] - g.origin[2]) / g.h,
+        ];
+        let m = [mx, my, mz];
+        if (0..3).any(|d| f[d] < 0.0 || f[d] > (m[d] - 1) as f64) {
+            return None;
+        }
+        let base = [
+            (f[0].floor() as i64).clamp(0, mx as i64 - 2) as usize,
+            (f[1].floor() as i64).clamp(0, my as i64 - 2) as usize,
+            (f[2].floor() as i64).clamp(0, mz as i64 - 2) as usize,
+        ];
+        let t = [
+            (f[0] - base[0] as f64).clamp(0.0, 1.0),
+            (f[1] - base[1] as f64).clamp(0.0, 1.0),
+            (f[2] - base[2] as f64).clamp(0.0, 1.0),
+        ];
+        // ∂u/∂x from the trilinear shape-function derivatives at (t0,t1,t2).
+        let mut grad = [[0f64; 3]; 3]; // grad[i][j] = ∂u_i/∂x_j
+        for oz in 0..2 {
+            for oy in 0..2 {
+                for ox in 0..2 {
+                    let node = ((base[2] + oz) * my + (base[1] + oy)) * mx + (base[0] + ox);
+                    if !self.active[node] {
+                        return None;
+                    }
+                    let sx = if ox == 1 { 1.0 } else { -1.0 };
+                    let sy = if oy == 1 { 1.0 } else { -1.0 };
+                    let sz = if oz == 1 { 1.0 } else { -1.0 };
+                    let (fx, fy, fz) = (
+                        if ox == 1 { t[0] } else { 1.0 - t[0] },
+                        if oy == 1 { t[1] } else { 1.0 - t[1] },
+                        if oz == 1 { t[2] } else { 1.0 - t[2] },
+                    );
+                    let dn = [sx * fy * fz / g.h, fx * sy * fz / g.h, fx * fy * sz / g.h];
+                    for i in 0..3 {
+                        let ui = self.u[3 * node + i] as f64;
+                        for j in 0..3 {
+                            grad[i][j] += ui * dn[j];
+                        }
+                    }
+                }
+            }
+        }
+        Some([
+            grad[0][0],
+            grad[1][1],
+            grad[2][2],
+            grad[0][1] + grad[1][0],
+            grad[1][2] + grad[2][1],
+            grad[2][0] + grad[0][2],
+        ])
     }
 
     /// Active-aware trilinear sample: NaN nodes (touching no solid cell) are
@@ -2049,7 +2204,12 @@ fn stepped_round_bar_vs_ansys() {
             }
             let u = solve_nodes(&pg, levels, &np, &settings).expect("bar solve").u;
 
-            for mode in [Recovery::Mean, Recovery::CutSurface] {
+            for mode in [
+                Recovery::Mean,
+                Recovery::CutSurface,
+                Recovery::NormalStrain,
+                Recovery::NormalStrainProjected,
+            ] {
                 let probe = SurfaceStress::new(&pg, &u, mode);
                 let (mut seqv, mut s1) = (0f64, f64::MIN);
                 // Walk the fillet blend: meridian angle alpha over the quarter
@@ -2065,10 +2225,16 @@ fn stepped_round_bar_vs_ansys() {
                         let th = 2.0 * PI * it as f64 / n_t as f64;
                         let (ct, st) = (th.cos(), th.sin());
                         let nn = [nx, nr * ct, nr * st];
+                        // The interpolating modes are probed at the established
+                        // 0.30 h standoff (case 7.7 is the control on that
+                        // choice). D1/D2 take the TRUE surface point and apply
+                        // their own depths from it — offsetting first would
+                        // double-count and quietly bias them low.
+                        let so = if mode.from_displacement() { 0.0 } else { 0.30 * h };
                         let p = [
-                            xs - 0.30 * h * nn[0],
-                            rs * ct - 0.30 * h * nn[1],
-                            rs * st - 0.30 * h * nn[2],
+                            xs - so * nn[0],
+                            rs * ct - so * nn[1],
+                            rs * st - so * nn[2],
                         ];
                         let Some(sg) = probe.sigma_on_free_surface(p, nn) else { continue };
                         seqv = seqv.max(von_mises(&sg));

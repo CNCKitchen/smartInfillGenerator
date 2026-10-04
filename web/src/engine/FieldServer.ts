@@ -27,7 +27,7 @@
 //! store adapts it through the narrow `FieldSink` and stays the only writer.
 
 import { engine } from "./EngineClient";
-import type { ReactionForce, SectionVolume } from "./EngineProtocol";
+import type { ReactionForce, ResultSurface, SectionVolume } from "./EngineProtocol";
 import type { EngineSession } from "./EngineSession";
 
 /** Sentinel `loadStepId` for the envelope pseudo-step (DESIGN §13): the worst
@@ -66,7 +66,7 @@ export interface FieldResultRef {
 export interface FieldDisplayState {
   activeResultId: string | null;
   resultField: string;
-  resultSurface: "stl" | "voxel";
+  resultSurface: ResultSurface;
   results: readonly FieldResultRef[];
   /** Section plane active: the volumetric payload for the capped section is
    *  worth fetching (displacement fields skip it entirely when off). */
@@ -234,13 +234,16 @@ export class FieldServer {
       sink.sectionVolume(vol);
       return;
     }
-    const vox = s.resultSurface === "voxel";
-    let values = this.session.fieldOf(kind, vox);
+    const surf = s.resultSurface;
+    let values = this.session.fieldOf(kind, surf);
     if (!values) {
-      values = vox
-        ? await engine.voxelResultField(kind, s.resultIsSolid)
-        : await engine.resultField(kind);
-      this.session.setField(kind, vox, values);
+      values =
+        surf === "voxel"
+          ? await engine.voxelResultField(kind, s.resultIsSolid)
+          : surf === "surface"
+            ? await engine.surfaceField(kind)
+            : await engine.resultField(kind);
+      this.session.setField(kind, surf, values);
     }
     // The volumetric payload rides along for every stress/strain/SF field: its
     // interior (solid-cell) extremes widen the color range below — on a
@@ -250,13 +253,28 @@ export class FieldServer {
     if (!sameField(kind)(read())) return; // user moved on mid-fetch
     let min = Infinity;
     let max = -Infinity;
+    // Comparisons, NOT Math.min/max: masked samples are NaN (BC patches and
+    // unreadable shell elements on the surface reading, constraint-ring cells
+    // on the voxel one) and NaN propagates through Math.min — a single masked
+    // vertex would poison the legend and flatten the whole part to one color.
     for (let i = 0; i < values.length; i++) {
-      min = Math.min(min, values[i]);
-      max = Math.max(max, values[i]);
+      const v = values[i];
+      if (v < min) min = v;
+      if (v > max) max = v;
     }
-    if (volume?.range) {
+    // ...but NOT on the surface reading (DESIGN §27.6b): those values come from
+    // a different convention (traction-free CST on the CAD triangles), and no
+    // section can be open in that mode, so a cell-derived interior peak would
+    // only compress the shell scale toward a number nothing on screen shows.
+    if (volume?.range && surf !== "surface") {
       min = Math.min(min, volume.range.min);
       max = Math.max(max, volume.range.max);
+    }
+    // Nothing readable at all (every sample masked): a degenerate [0, 0] scale
+    // paints the part uniformly rather than handing ±Infinity to the shader.
+    if (!Number.isFinite(min) || !Number.isFinite(max)) {
+      min = 0;
+      max = 0;
     }
     // Signed von Mises is a diverging field: center the scale on 0 so red =
     // tension, blue = compression, green ≈ unloaded (and the legend reads ±M).
@@ -287,7 +305,12 @@ export class FieldServer {
     }
     this.session.setSectionVolume(kind, volume);
     if (volume.range) {
-      const surface = this.session.fieldOf(kind, false) ?? this.session.fieldOf(kind, true);
+      // Widening the range only needs SOME surface field of this kind; prefer
+      // the cell one so the section cap and the part stay on one scale.
+      const surface =
+        this.session.fieldOf(kind, "stl") ??
+        this.session.fieldOf(kind, "voxel") ??
+        this.session.fieldOf(kind, "surface");
       if (surface && surface.length) {
         let sMin = Infinity;
         let sMax = -Infinity;

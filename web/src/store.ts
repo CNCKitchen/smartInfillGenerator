@@ -20,6 +20,7 @@ import type {
   RefinePlan,
   RefineResult,
   RefineSurface,
+  ResultSurface,
   SectionVolume,
   SettingsCandidate,
   SettingsSweepResult,
@@ -1013,7 +1014,7 @@ interface AppState {
   /** Result field shown in the Deformed view ("u" or a stress/strain kind). */
   resultField: string;
   /** Surface the results are mapped on: smooth STL or the analysis voxels. */
-  resultSurface: "stl" | "voxel";
+  resultSurface: ResultSurface;
   /** Min/max of the active stress/strain field, for the legend. */
   fieldRange: { min: number; max: number } | null;
   /** Per-support reactions of the "reaction" result view (legend table +
@@ -1283,7 +1284,7 @@ interface AppState {
    *  the export level — re-extracts the geometry and what later exports use. */
   setDensityThreshold(v: number): void;
   setExportSlicer(s: SlicerFlavor): void;
-  setResultSurface(surface: "stl" | "voxel"): Promise<void>;
+  setResultSurface(surface: ResultSurface): Promise<void>;
   consentDisclaimer(): void;
   setDisclaimerSkipped(on: boolean): void;
   setSampleSkipped(on: boolean): void;
@@ -1582,6 +1583,18 @@ function pushScalarField(set: SetState, get: () => AppState): Promise<void> {
       s.setDeformScale(prev);
     }
   }
+  // §27.6: the surface reading is only defined under `surfaceResultBlockedReason`'s
+  // three conditions, and two of them (the displayed field, the section plane)
+  // can be changed from elsewhere while it is active. Fall back to the STL
+  // surface rather than asking the engine for a field it cannot produce —
+  // every route that changes either one funnels through here.
+  {
+    const s = get();
+    if (s.resultSurface === "surface" && surfaceResultBlockedReason(s) !== null) {
+      set({ resultSurface: "stl" });
+      sceneEvents.onResultSurface?.("stl");
+    }
+  }
   return fieldServer.pushActiveField(
     () => {
       const s = get();
@@ -1655,8 +1668,8 @@ async function computeMinSf(
         engine.resultField("sfm"),
         engine.resultField("sfz"),
       ]);
-      session.setField("sfm", false, sfm);
-      session.setField("sfz", false, sfz);
+      session.setField("sfm", "stl", sfm);
+      session.setField("sfz", "stl", sfz);
     }
     const [m, z] = await Promise.all([
       engine.criterionSf("material"),
@@ -2105,7 +2118,7 @@ export interface SceneEvents {
     edgeDisplacements: Float32Array | null
   ) => void;
   /** Which surface the deformed view shows: smooth STL or analysis voxels. */
-  onResultSurface?: (surface: "stl" | "voxel") => void;
+  onResultSurface?: (surface: ResultSurface) => void;
   /** User override of the color-scale range (nulls = auto). */
   onLegendRange?: (min: number | null, max: number | null) => void;
   /** Min/max location markers; unit drives the label formatting. */
@@ -2163,6 +2176,36 @@ export function refinableResult(s: AppState): boolean {
   if (e.kind !== "asprinted" && e.kind !== "solid") return false;
   if (resultStale(e, s.resultEpochs)) return false;
   return /^(s1|s2|s3|vm|svm|sxx|syy|szz|sxy|syz|szx|sf)/.test(s.resultField);
+}
+
+/** Fields that HAVE a surface-shell analogue (§27.6). A displacement or a
+ *  density is not a traction-free surface stress state, and the greyed criterion
+ *  fields (`sfx`/`sfmx`/`sfzx`) are a cell-SCORED quantity by construction. */
+const SURFACE_FIELD_RE = /^(s1|s2|s3|vm|svm|sxx|syy|szz|sxy|syz|szx|sf|sfm|sfz)$/;
+
+/** May the whole-model SURFACE reading be shown right now (§27.6)? Returns the
+ *  reason it may not, or `null` when it may — one predicate so the chip, the
+ *  setter and the auto-drop below cannot drift apart.
+ *
+ *  Three conditions, each from the physics rather than from taste:
+ *  1. a STEP import — the tessellation IS the element mesh;
+ *  2. a stress or safety-factor field — see `SURFACE_FIELD_RE`;
+ *  3. no section plane — the closure is `σ·n = 0`, which holds on an outer
+ *     surface and is false on a cut face, where it reads ~0.35× the truth. */
+export function surfaceResultBlockedReason(s: AppState): string | null {
+  if (s.stepInfo === null) {
+    return "Needs a STEP import — on a mesh file the triangles are the element mesh and their quality is unknown.";
+  }
+  if (!SURFACE_FIELD_RE.test(s.resultField)) {
+    return "Only stress and safety-factor fields have a surface reading.";
+  }
+  if (s.sectionOn) {
+    return "Not available while a section is cutting — the reading assumes a traction-free outer surface, which a cut face is not.";
+  }
+  if (resultIsSolidBody(s)) {
+    return "The optimized Part Topo body has no CAD surface to read.";
+  }
+  return null;
 }
 
 /** May the SURFACE-SHELL modes be offered (§27.6)?
@@ -3532,7 +3575,11 @@ function orientFetchField(set: SetState, get: () => AppState) {
         const sw = get().orientSweep;
         if (!sel || !sw) break;
         const dir = orientDir(-90 + sel.ip * sw.stepDeg, -90 + sel.ir * sw.stepDeg);
-        const values = await engine.layerSfField(dir, sw.ids, get().resultSurface);
+        // The §15 orientation preview samples the LAYER criterion, which is a
+        // cell quantity with no surface-shell analogue — the surface reading
+        // borrows the STL geometry, so it borrows the STL sampling here too.
+        const surf = get().resultSurface;
+        const values = await engine.layerSfField(dir, sw.ids, surf === "voxel" ? "voxel" : "stl");
         const now = get().orientSel;
         if (!now) break;
         if (now.ip !== sel.ip || now.ir !== sel.ir) continue; // stale — refetch newest
@@ -8471,6 +8518,7 @@ export const useStore = create<AppState>((set, get) => ({
     if (get().resultSurface === surface) return;
     // The Part Topo body has no STL skin to map results onto — voxels only.
     if (surface === "stl" && resultIsSolidBody(get())) return;
+    if (surface === "surface" && surfaceResultBlockedReason(get()) !== null) return;
     set({ resultSurface: surface });
     try {
       if (surface === "voxel") {

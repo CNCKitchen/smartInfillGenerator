@@ -143,7 +143,10 @@ export function Viewer() {
     sceneEvents.onReactionForces = (items) => scene.setReactionForces(items);
     sceneEvents.onDispComponent = (comp) => scene.setDispComponent(comp);
     sceneEvents.onVoxelResult = (p, d, e, ed) => scene.setVoxelResult(p, d, e, ed);
-    sceneEvents.onResultSurface = (s) => scene.setResultSurface(s);
+    // §27.6's surface reading is a different FIELD on the same geometry as the
+    // STL surface, so the scene draws it the same way — only the values differ.
+    sceneEvents.onResultSurface = (s) =>
+      scene.setResultSurface(s === "voxel" ? "voxel" : "stl");
     sceneEvents.onLegendRange = (min, max) => scene.setLegendRange(min, max);
     sceneEvents.onShowExtremes = (on, unit) => scene.setShowExtremes(on, unit);
     sceneEvents.onUnitsChanged = () => scene.relabelCallouts();

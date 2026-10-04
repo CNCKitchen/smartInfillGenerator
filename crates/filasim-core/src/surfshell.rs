@@ -60,6 +60,10 @@ pub struct ShellOpts {
     /// The two sampling depths below the surface, in units of the grid's `h`.
     /// See [`DEPTH`] for why this is not simply `(0.0, _)`.
     pub depth: (f64, f64),
+    /// Largest sideways nudge, in units of `h`, allowed when an element on a
+    /// RIM cannot be read where it stands. See [`RIM_SHIFT`]. Zero disables it
+    /// and those elements stay blank.
+    pub rim_shift: f64,
 }
 
 /// Where the tangential strain is actually sampled, in cells below the surface,
@@ -94,10 +98,43 @@ pub struct ShellOpts {
 /// exact; sampling at one depth instead would shave a bending peak by `d/R`.
 pub const DEPTH: (f64, f64) = (0.5, 1.5);
 
+/// How far an unreadable element may be nudged SIDEWAYS, in units of `h`.
+///
+/// The elements that read nothing are not scattered — they sit on RIMS, where
+/// one CAD face meets another. An end-cap triangle at the outer rim of a round
+/// bar is the clean example: its normal is the cap's, so [`DEPTH`] carries the
+/// probe along the axis, away from the cap and straight down the cylinder it is
+/// touching. The staircase refusing it belongs to the NEIGHBOURING face, and no
+/// amount of depth escapes a boundary the probe is running parallel to.
+/// Measured on the real STEP tessellation: going from (0.5, 1.5) to (2.5, 3.5)
+/// recovers **zero** of them at every h, while dragging the referenced fillet
+/// peak from −11 % to −55 %. Depth is the wrong axis.
+///
+/// So the element is instead translated RIGIDLY within its own tangent plane —
+/// eight directions, growing radius, nearest hit wins — until both depth probes
+/// have full support. What comes back is the surface stress a fraction of a
+/// cell away along the same face, which for a field that is smooth over one
+/// element is the element's own value.
+///
+/// Two properties make this safe rather than a fudge:
+///
+/// * The shift is the SAME for both depth samples, so their difference is still
+///   purely normal and the depth extrapolation is untouched.
+/// * The shift is the same for all three vertices — a rigid translation. A
+///   per-vertex shift would deform the triangle and manufacture strain out of
+///   nothing, which is the same trap [`sample_full`] exists to avoid.
+///
+/// It does NOT invent a value where the solve has no material: if no shift in
+/// range finds support, the element stays blank. And on a sharp convex rim the
+/// shifted read is the value just off the edge, so a genuine edge concentration
+/// is under-reported — the reason this is capped at a fraction of a cell rather
+/// than allowed to wander.
+pub const RIM_SHIFT: f64 = 1.0;
+
 impl ShellOpts {
     /// The shipping configuration: solid material, default sampling depths.
     pub fn new(e0: f64, nu: f64, strength: Option<StrengthSpec>) -> Self {
-        Self { e0, nu, strength, depth: DEPTH }
+        Self { e0, nu, strength, depth: DEPTH, rim_shift: RIM_SHIFT }
     }
 }
 
@@ -140,6 +177,12 @@ pub struct ShellQuality {
     pub skipped_unsupported: usize,
     /// Dropped: sliver or zero area (see [`MAX_ASPECT`]).
     pub skipped_sliver: usize,
+    /// Read only after a sideways nudge (see [`RIM_SHIFT`]) — rim elements
+    /// reporting their neighbour-a-fraction-of-a-cell-away value. Worth
+    /// disclosing: these are the ones that under-report a sharp edge.
+    pub shifted: usize,
+    /// Largest nudge actually used, in units of `h`.
+    pub shift_max: f64,
     /// Edge length in units of the grid's `h`, over the elements that reported.
     /// Well under 1 means the element differentiates INSIDE one hex cell and
     /// the field it sees is the cell's own trilinear one; well over 1 means it
@@ -200,7 +243,7 @@ impl ShellField {
 
 /// One scalar from a stress tensor. Shares `principals` with the cell path so
 /// σ₁ means the same thing in both readings.
-fn scalar_of(s: [f64; 6], kind: &str, opts: &ShellOpts) -> f64 {
+pub fn scalar_of(s: [f64; 6], kind: &str, opts: &ShellOpts) -> f64 {
     match kind {
         "sf" => match opts.strength {
             // A shell element is solid wall: material factor 1.
@@ -290,13 +333,13 @@ pub fn shell_stress(
 
         // In-plane strains at one depth below the surface. ∂u/∂n is never
         // formed: the traction condition stands in for it.
-        let strain_at = |depth: f64| -> Option<[f64; 3]> {
+        let strain_at = |depth: f64, shift: [f64; 3]| -> Option<[f64; 3]> {
             let off = depth * grid.h;
             let at = |v: [f64; 3]| {
                 sample_full(grid, u, active, [
-                    v[0] - off * n[0],
-                    v[1] - off * n[1],
-                    v[2] - off * n[2],
+                    v[0] - off * n[0] + shift[0],
+                    v[1] - off * n[1] + shift[1],
+                    v[2] - off * n[2] + shift[2],
                 ])
             };
             let (u0, u1, u2) = (at(p[0])?, at(p[1])?, at(p[2])?);
@@ -318,14 +361,42 @@ pub fn shell_stress(
             ])
         };
         let (da, db) = opts.depth;
-        let (ea, eb) = match (strain_at(da), strain_at(db)) {
-            (Some(a), Some(b)) => (a, b),
-            _ => {
+        // Where it stands first; only a rim element pays for the search below.
+        // Radii step by a quarter cell — a staircase corner retreats by at most
+        // √3/2·h, so `RIM_SHIFT` cells of search covers every rim that has
+        // material behind it at all.
+        let mut found = strain_at(da, [0.0; 3]).zip(strain_at(db, [0.0; 3])).map(|p| (p, 0.0));
+        if found.is_none() && opts.rim_shift > 0.0 {
+            let mut r = 0.25;
+            'search: while r <= opts.rim_shift + 1e-9 {
+                for k in 0..8 {
+                    let th = std::f64::consts::PI * 0.25 * k as f64;
+                    let (c, s) = (th.cos() * r * grid.h, th.sin() * r * grid.h);
+                    let sh = [
+                        c * e1[0] + s * e2[0],
+                        c * e1[1] + s * e2[1],
+                        c * e1[2] + s * e2[2],
+                    ];
+                    if let (Some(a), Some(b)) = (strain_at(da, sh), strain_at(db, sh)) {
+                        found = Some(((a, b), r));
+                        break 'search;
+                    }
+                }
+                r += 0.25;
+            }
+        }
+        let ((ea, eb), used) = match found {
+            Some(f) => f,
+            None => {
                 q.skipped_unsupported += 1;
                 out.push(ShellTri::skipped());
                 continue;
             }
         };
+        if used > 0.0 {
+            q.shifted += 1;
+            q.shift_max = q.shift_max.max(used);
+        }
         // Linear extrapolation to depth 0 (see `DEPTH`).
         let (wa, wb) = (db / (db - da), da / (db - da));
         let e_xi = wa * ea[0] - wb * eb[0];
@@ -390,6 +461,104 @@ pub fn shell_stress(
         q.edge_h_min = 0.0;
     }
     ShellField { tris: out, quality: q }
+}
+
+/// Smoothing crease: elements whose normals are within this angle of each other
+/// average together, elements across a sharper edge do not. 30°.
+///
+/// A constant-strain field is piecewise constant by construction, so it needs
+/// the same nodal averaging the cell path gets from `recover_nodal` — a flat
+/// element per triangle is honest but reads as facets, not as a field. What it
+/// must NOT do is average across a CAD feature edge: the stress really is
+/// discontinuous there, and blurring it would put a value on screen that no
+/// element reported. Hence per-CORNER smoothing groups rather than one value per
+/// welded vertex.
+pub const CREASE_COS: f64 = 0.866_025_403_784_438_6;
+
+/// Position quantum for welding a triangle soup back into shared vertices.
+/// meshStep emits an INDEXED mesh, so coincident corners are bit-identical and
+/// this only has to defend against the soup round-trip.
+const WELD_Q: f64 = 1e-5;
+
+/// Area-weighted smoothing of the element tensors onto shared vertices,
+/// evaluated per CORNER so feature edges survive (see [`CREASE_COS`]).
+///
+/// Returns three tensors per triangle — the layout the renderer wants, and the
+/// same one `sample_nodal_values` produces for the cell path. A skipped element
+/// contributes nothing and its own corners come back NaN.
+///
+/// The TENSOR is averaged and the scalar derived afterwards, not the other way
+/// round: σ₁ and von Mises are nonlinear in σ, so averaging the scalar would
+/// report a value that no stress state produces.
+pub fn smooth_to_corners(tris: &[[f32; 9]], f: &ShellField, crease_cos: f64) -> Vec<[f32; 6]> {
+    use std::collections::HashMap;
+    let key = |x: f32, y: f32, z: f32| -> [i64; 3] {
+        [
+            (x as f64 / WELD_Q).round() as i64,
+            (y as f64 / WELD_Q).round() as i64,
+            (z as f64 / WELD_Q).round() as i64,
+        ]
+    };
+    // Welded vertex -> incident element indices.
+    let mut at: HashMap<[i64; 3], Vec<u32>> = HashMap::with_capacity(tris.len());
+    for (i, t) in tris.iter().enumerate() {
+        for v in 0..3 {
+            at.entry(key(t[3 * v], t[3 * v + 1], t[3 * v + 2]))
+                .or_default()
+                .push(i as u32);
+        }
+    }
+    let mut out = vec![[f32::NAN; 6]; tris.len() * 3];
+    for (i, t) in tris.iter().enumerate() {
+        let me = &f.tris[i];
+        if !me.ok {
+            continue;
+        }
+        let n0 = [me.normal[0] as f64, me.normal[1] as f64, me.normal[2] as f64];
+        for v in 0..3 {
+            let Some(inc) = at.get(&key(t[3 * v], t[3 * v + 1], t[3 * v + 2])) else { continue };
+            let (mut acc, mut w) = ([0f64; 6], 0f64);
+            for &j in inc {
+                let o = &f.tris[j as usize];
+                if !o.ok {
+                    continue;
+                }
+                let d = n0[0] * o.normal[0] as f64
+                    + n0[1] * o.normal[1] as f64
+                    + n0[2] * o.normal[2] as f64;
+                if d < crease_cos {
+                    continue; // across a feature edge — a different surface
+                }
+                let a = o.area as f64;
+                for c in 0..6 {
+                    acc[c] += a * o.sigma[c] as f64;
+                }
+                w += a;
+            }
+            if w > 0.0 {
+                for c in 0..6 {
+                    out[3 * i + v][c] = (acc[c] / w) as f32;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// One scalar per corner from [`smooth_to_corners`]'s tensors.
+pub fn corner_values(corners: &[[f32; 6]], kind: &str, opts: &ShellOpts) -> Vec<f32> {
+    corners
+        .iter()
+        .map(|s| {
+            if s[0].is_nan() {
+                return f32::NAN;
+            }
+            let v = [
+                s[0] as f64, s[1] as f64, s[2] as f64, s[3] as f64, s[4] as f64, s[5] as f64,
+            ];
+            scalar_of(v, kind, opts) as f32
+        })
+        .collect()
 }
 
 /// Which elements a reading may come from — the surface analogue of §27
@@ -669,6 +838,78 @@ mod tests {
         assert!(!f.tris[0].ok);
     }
 
+    /// Smoothing must do two things, and the second is the one that is easy to
+    /// get wrong: average coplanar neighbours at a shared vertex, and STOP at a
+    /// feature edge. Two coplanar elements carrying different stress blend at
+    /// the corner they share; a third folded 90° away must not contribute to
+    /// either, or the picture reports a value no element produced.
+    #[test]
+    fn smoothing_averages_neighbours_but_stops_at_a_crease() {
+        // Two coplanar triangles sharing the edge (0,0,0)-(1,0,0), plus one
+        // folded up 90° about that same edge.
+        let tris: Vec<[f32; 9]> = vec![
+            [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        ];
+        let mk = |sxx: f32, n: [f32; 3]| ShellTri {
+            sigma: [sxx, 0.0, 0.0, 0.0, 0.0, 0.0],
+            area: 0.5,
+            normal: n,
+            ok: true,
+        };
+        let f = ShellField {
+            tris: vec![
+                mk(10.0, [0.0, 0.0, 1.0]),
+                mk(20.0, [0.0, 0.0, 1.0]),
+                mk(99.0, [0.0, -1.0, 0.0]),
+            ],
+            quality: ShellQuality { tris_total: 3, tris_ok: 3, ..Default::default() },
+        };
+        let c = smooth_to_corners(&tris, &f, CREASE_COS);
+        // Element 0's corner at (1,0,0) is shared with BOTH other elements. Only
+        // the coplanar one may blend: (10 + 20)/2 = 15, never 43 (all three).
+        assert!(
+            (c[3 * 0 + 1][0] - 15.0).abs() < 1e-4,
+            "shared coplanar corner should read 15, got {}",
+            c[3 * 0 + 1][0]
+        );
+        // Its corner at (0,1,0) touches only elements 0 and 1 — also 15.
+        assert!((c[3 * 0 + 2][0] - 15.0).abs() < 1e-4);
+        // The folded element keeps its own value at the shared edge: the crease
+        // isolates it in BOTH directions.
+        assert!(
+            (c[3 * 2 + 1][0] - 99.0).abs() < 1e-4,
+            "across a 90° crease the element must keep its own value, got {}",
+            c[3 * 2 + 1][0]
+        );
+    }
+
+    /// A skipped element paints nothing, and does not drag its neighbours to
+    /// zero either — NaN in, NaN out, and excluded from every average.
+    #[test]
+    fn smoothing_ignores_skipped_elements() {
+        let tris: Vec<[f32; 9]> = vec![
+            [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0],
+        ];
+        let f = ShellField {
+            tris: vec![
+                ShellTri {
+                    sigma: [10.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    area: 0.5,
+                    normal: [0.0, 0.0, 1.0],
+                    ok: true,
+                },
+                ShellTri::skipped(),
+            ],
+            quality: ShellQuality { tris_total: 2, tris_ok: 1, ..Default::default() },
+        };
+        let c = smooth_to_corners(&tris, &f, CREASE_COS);
+        assert!((c[1][0] - 10.0).abs() < 1e-4, "the live element keeps its own value");
+        assert!(c[3][0].is_nan() && c[4][0].is_nan(), "a skipped element stays blank");
+    }
+
     /// A triangle over dead grid (no active node) reports nothing rather than
     /// zero — zero would read as "unstressed here", which is a lie.
     #[test]
@@ -683,6 +924,59 @@ mod tests {
         ]];
         let f = shell_stress(&g, &vec![0f32; act.len() * 3], &act, &tris, &opts());
         assert_eq!(f.quality.skipped_unsupported, 1);
+        // The rim search is ON by default here: with nothing active anywhere it
+        // must exhaust and give up, not rescue the element from thin air.
+        assert_eq!(f.quality.shifted, 0);
         assert!(f.values("s1", &opts())[0].is_nan());
+    }
+
+    /// RIM RECOVERY. An element whose own inward probe runs PARALLEL to a
+    /// neighbouring face's staircase cannot be read where it stands, and no
+    /// depth escapes it — the refusing boundary is sideways, not below. The
+    /// element here sits on the +z face right up against an inactive slab at
+    /// x >= 6, exactly the end-cap-against-the-cylinder case measured on the
+    /// real STEP import.
+    ///
+    /// The field is the uniaxial patch, so the recovered value has a known
+    /// exact answer: sliding along the surface must return sigma_xx = S, which
+    /// is what says the nudge kept the tangent frame and the depth
+    /// extrapolation intact instead of quietly reading a translated element.
+    #[test]
+    fn a_rim_element_is_recovered_by_a_sideways_nudge() {
+        let (g, mut act) = unit_grid();
+        let (mx, my) = (g.nx + 1, g.ny + 1);
+        for k in 0..g.nz + 1 {
+            for j in 0..my {
+                for i in 6..mx {
+                    act[(k * my + j) * mx + i] = false;
+                }
+            }
+        }
+        let o = opts();
+        let s = 12.0;
+        let u = nodal(&g, &|p| {
+            [s / o.e0 * p[0], -o.nu * s / o.e0 * p[1], -o.nu * s / o.e0 * p[2]]
+        });
+        // First edge along +x, so e1 = +x and the search's k = 4 direction is
+        // the -x one that walks away from the inactive slab.
+        let z = (g.origin[2] + g.nz as f64 * g.h) as f32;
+        let (ox, oy) = (g.origin[0] as f32 + 5.0, g.origin[1] as f32 + 1.0);
+        let tris = vec![[ox, oy, z, ox + 0.6, oy, z, ox, oy + 0.6, z]];
+
+        let mut off = o;
+        off.rim_shift = 0.0;
+        let blank = shell_stress(&g, &u, &act, &tris, &off);
+        assert_eq!(blank.quality.skipped_unsupported, 1, "the element must be unreadable as it stands");
+
+        let f = shell_stress(&g, &u, &act, &tris, &o);
+        assert_eq!(f.quality.skipped_unsupported, 0, "the nudge should have recovered it");
+        assert_eq!(f.quality.shifted, 1);
+        assert!(f.quality.shift_max > 0.0 && f.quality.shift_max <= o.rim_shift,
+            "shift {} outside the cap", f.quality.shift_max);
+        let t = f.tris[0];
+        assert!((t.sigma[0] as f64 - s).abs() < 2e-2, "sigma_xx = {} after the nudge", t.sigma[0]);
+        for c in 1..6 {
+            assert!(t.sigma[c].abs() < 2e-2, "sigma[{c}] = {} should vanish", t.sigma[c]);
+        }
     }
 }

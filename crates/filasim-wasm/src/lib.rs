@@ -836,6 +836,28 @@ fn normalize_refine_kind(kind: &str) -> &'static str {
     }
 }
 
+/// Which quantity the whole-model SURFACE reading (§27.6) plots for a given
+/// display field. Only the stress family has a surface analogue: a displacement
+/// or a density is not a traction-free surface state, and the criterion fields
+/// (`sfx`/`sfmx`/`sfzx`) are a cell-scored quantity by definition. The front end
+/// gates the chip on the same list — this is the backstop.
+fn normalize_surface_kind(kind: &str) -> &'static str {
+    match kind {
+        "sf" | "sfm" | "sfz" => "sf",
+        "vm" => "vm",
+        "svm" => "svm",
+        "sxx" => "sxx",
+        "syy" => "syy",
+        "szz" => "szz",
+        "sxy" => "sxy",
+        "syz" => "syz",
+        "szx" => "szx",
+        "s2" => "s2",
+        "s3" => "s3",
+        _ => "s1",
+    }
+}
+
 /// See [`Model::sweep`]. Pixel layout (n per axis, roll fastest) is reported
 /// by `orientation_sweep_begin`'s meta JSON; here only the flat dir list.
 struct SweepCtx {
@@ -3664,6 +3686,116 @@ impl Model {
         Ok(out)
     }
 
+    /// DESIGN §27.6 — the WHOLE-MODEL surface reading: stress computed on the
+    /// part's own CAD triangles with `σ·n = 0` imposed, one value per soup
+    /// vertex (3 per triangle), exactly the layout `result_field` returns so the
+    /// renderer needs no new path.
+    ///
+    /// Where it is BLANK, and why each case has to be:
+    ///
+    /// * elements the shell could not read (slivers, no fully-active support at
+    ///   depth) — a renormalized guess there is how the whole method goes wrong;
+    /// * every triangle attached to a load or support, plus the §17/§20 BC
+    ///   singularity zone around a rigid one. The closure is `σ·n = 0`, which is
+    ///   exactly false where a traction or a reaction is applied. A pressure
+    ///   face could in principle be projected onto its known traction, but a
+    ///   support's is a REACTION, not an input, so there is no honest value —
+    ///   one rule for both, and it is the mask-grey the criterion fields already
+    ///   use.
+    ///
+    /// Smoothing follows the global `smooth_stress` toggle, through
+    /// `surfshell::smooth_to_corners`: area-weighted at shared vertices, but
+    /// never across a CAD feature edge, where the stress genuinely jumps.
+    ///
+    /// Recomputed per call rather than cached — the same discipline
+    /// `result_field` follows (it re-derives its cell field every time), and the
+    /// element TENSOR is what costs, so all three quantities come from one pass.
+    pub fn surface_field(&self, kind: &str) -> Result<Vec<f32>, JsValue> {
+        use filasim_core::surfshell as sh;
+        let (grid, _eps, _eigen) = self.solution_grid()?;
+        let sol = self
+            .solution
+            .as_ref()
+            .ok_or_else(|| err("no solution — run Solve first"))?;
+        if sol.mx != grid.nx + 1 || sol.my != grid.ny + 1 || sol.mz != grid.nz + 1 {
+            return Err(err("the live result is not on the analysis grid"));
+        }
+        let opts = sh::ShellOpts::new(
+            self.settings.e0,
+            self.settings.nu,
+            Some(filasim_core::strength::StrengthSpec {
+                measure: filasim_core::strength::SfMeasure::Both,
+                strength: self.strength,
+                strength_z: self.strength_z,
+                shear_z: self.shear_strength_z_eff(),
+            }),
+        );
+        let active = filasim_core::solve::active_nodes(grid);
+        let mut field = sh::shell_stress(grid, &sol.u, &active, &self.mesh.tris, &opts);
+
+        // Triangles carrying a BC, plus the singularity zone around the rigid
+        // ones. `bcs[i].tris` index the working mesh directly, so membership is
+        // exact — no geometric radius needed for the patch itself.
+        let mut masked = vec![false; self.mesh.tris.len()];
+        for bc in &self.bcs {
+            for &t in &bc.tris {
+                if let Some(m) = masked.get_mut(t as usize) {
+                    *m = true;
+                }
+            }
+        }
+        let excl = self.bc_exclusion(grid, &[&self.bcs]).unwrap_or_default();
+        if !excl.is_empty() {
+            for (i, t) in self.mesh.tris.iter().enumerate() {
+                if masked[i] {
+                    continue;
+                }
+                let c = [
+                    ((t[0] + t[3] + t[6]) as f64) / 3.0,
+                    ((t[1] + t[4] + t[7]) as f64) / 3.0,
+                    ((t[2] + t[5] + t[8]) as f64) / 3.0,
+                ];
+                let idx = |d: usize, n: usize| -> Option<usize> {
+                    let f = ((c[d] - grid.origin[d]) / grid.h).floor();
+                    (f >= 0.0 && (f as usize) < n).then_some(f as usize)
+                };
+                if let (Some(cx), Some(cy), Some(cz)) =
+                    (idx(0, grid.nx), idx(1, grid.ny), idx(2, grid.nz))
+                {
+                    masked[i] = excl[(cz * grid.ny + cy) * grid.nx + cx];
+                }
+            }
+        }
+
+        // Retire the masked elements BEFORE anything averages, not after. A
+        // support carries a singular stress; leaving it in the smoothing pool
+        // and blanking it afterwards lets it drag its neighbours up while
+        // itself vanishing — the peak then grows under smoothing, which is
+        // impossible for an average (σ₁ is convex, so σ₁(mean) ≤ max σ₁) and is
+        // therefore a reliable tell. `refine_field` states the same invariant
+        // for cells; this is it on the surface.
+        for (i, &m) in masked.iter().enumerate() {
+            if m {
+                field.tris[i] = sh::ShellTri {
+                    sigma: [f32::NAN; 6],
+                    area: 0.0,
+                    normal: [0.0; 3],
+                    ok: false,
+                };
+            }
+        }
+
+        let k = normalize_surface_kind(kind);
+        Ok(if self.smooth_stress {
+            let corners = sh::smooth_to_corners(&self.mesh.tris, &field, sh::CREASE_COS);
+            sh::corner_values(&corners, k, &opts)
+        } else {
+            // Flat: one constant-strain element, one value, repeated per corner.
+            let per = field.values(k, &opts);
+            per.iter().flat_map(|&v| [v, v, v]).collect()
+        })
+    }
+
     /// Support reaction forces + moments of the current ANALYSIS solution:
     /// a JSON array with one entry per current BC, in `bcs` order — `null`
     /// for loads, else `{ force:[N;3], moment:[N·mm;3], centroid:[mm;3],
@@ -4225,6 +4357,8 @@ impl Model {
             "trisScored": scored,
             "skippedSliver": q.skipped_sliver,
             "skippedUnsupported": q.skipped_unsupported,
+            "shifted": q.shifted,
+            "shiftMax": q.shift_max,
             "edgeHMin": q.edge_h_min,
             "edgeHMean": q.edge_h_mean,
             "edgeHMax": q.edge_h_max,

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Stefan Hermann (CNC Kitchen) <stefan@cnckitchen.com>
 
 import { engine } from "./EngineClient";
-import type { SectionVolume } from "./EngineProtocol";
+import type { ResultSurface, SectionVolume } from "./EngineProtocol";
 
 //! Owns the per-solution engine-session STATE that used to live as loose
 //! module-level `let`s in the store: the fetched-field caches (one for the STL
@@ -27,6 +27,11 @@ export class EngineSession {
   private fieldCache = new Map<string, Float32Array>();
   /** Same, sized for the voxel-hull surface. */
   private voxFieldCache = new Map<string, Float32Array>();
+  /** Same, for the §27.6 surface reading. Sized like the STL cache (one value
+   *  per soup vertex) but holding a DIFFERENT physical quantity — hence its own
+   *  map, never a shared one: a cache hit across conventions would paint the
+   *  cell field and call it the surface reading. */
+  private surfFieldCache = new Map<string, Float32Array>();
   /** Per-kind volumetric section payloads (nodal field + displacements) for
    *  the capped section view — invalidated with the STL field cache. */
   private sectionVolumeCache = new Map<string, SectionVolume>();
@@ -45,12 +50,20 @@ export class EngineSession {
 
   // ---- field caches ----
 
-  fieldOf(kind: string, vox: boolean): Float32Array | undefined {
-    return (vox ? this.voxFieldCache : this.fieldCache).get(kind);
+  private cacheFor(surf: ResultSurface): Map<string, Float32Array> {
+    return surf === "voxel"
+      ? this.voxFieldCache
+      : surf === "surface"
+        ? this.surfFieldCache
+        : this.fieldCache;
   }
 
-  setField(kind: string, vox: boolean, values: Float32Array) {
-    (vox ? this.voxFieldCache : this.fieldCache).set(kind, values);
+  fieldOf(kind: string, surf: ResultSurface): Float32Array | undefined {
+    return this.cacheFor(surf).get(kind);
+  }
+
+  setField(kind: string, surf: ResultSurface, values: Float32Array) {
+    this.cacheFor(surf).set(kind, values);
   }
 
   sectionVolumeOf(kind: string): SectionVolume | undefined {
@@ -61,16 +74,20 @@ export class EngineSession {
     this.sectionVolumeCache.set(kind, data);
   }
 
-  /** Drop the STL-surface fields (stress belongs to the previous solution). */
+  /** Drop the mesh-surface fields (stress belongs to the previous solution).
+   *  The §27.6 reading rides with them: it is sampled off the same solution. */
   clearFields() {
     this.fieldCache.clear();
+    this.surfFieldCache.clear();
     this.sectionVolumeCache.clear();
   }
 
-  /** Drop BOTH surface caches (post-processing toggle re-fetches the field). */
+  /** Drop EVERY surface cache (a post-processing toggle re-fetches the field).
+   *  `smooth_stress` reaches the surface reading too, so it must be here. */
   clearAllFields() {
     this.fieldCache.clear();
     this.voxFieldCache.clear();
+    this.surfFieldCache.clear();
     this.sectionVolumeCache.clear();
   }
 
