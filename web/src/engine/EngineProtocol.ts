@@ -201,7 +201,28 @@ export interface EngineRequests {
     /** Which reading to produce (§27.6). Omitted = "voxel", the shipping path. */
     mode: RefineMode;
     printed: PrintedOptions | null;
+    /** §28: read a Solid voxel box with A1eq + the resolution gate (default
+     *  on in the engine). `false` keeps the plain §27 reading. */
+    deep?: boolean;
   };
+  /** §28 dec. 8: which CAD faces the box at this point needs re-tessellated
+   *  finer, and how — priced from the working mesh, nothing solved. */
+  refineRetess: {
+    x: number;
+    y: number;
+    z: number;
+    halfCells: number;
+    refine: number;
+    /** The import's global meshStep options. */
+    normalDev: number;
+    maxEdge: number;
+  };
+  /** §28 dec. 9: hand the engine a re-tessellation of the part (analysis
+   *  frame, dense CAD face ids) for the NEXT `localRefine`. */
+  setRefineSurface: { positions: Float32Array; indices: Uint32Array; faceOfTri: Uint32Array };
+  /** A copy of the STEP bytes the engine holds for the loaded model (the
+   *  source a re-tessellation runs on); null when the model is not a STEP. */
+  stepSource: Empty;
   /** The refined box drawn in place: either its own voxel hull or the part
    *  surface clipped to the box, both carrying the refined field. */
   refineOverlay: { kind: string; surface: RefineSurface };
@@ -335,6 +356,9 @@ export interface EngineResponses {
   reactionForces: (ReactionForce | null)[];
   refinePlan: RefinePlan;
   localRefine: RefineResult;
+  refineRetess: RefineRetessFace[];
+  setRefineSurface: void;
+  stepSource: Uint8Array | null;
   refineOverlay: RefineOverlay;
   clearRefine: void;
 }
@@ -458,6 +482,85 @@ export interface RefineShell {
   tractionResidual: number;
 }
 
+/** §28 dec. 8: one CAD face the probe wants tessellated finer. */
+export interface RefineRetessFace {
+  /** Dense CAD face id (the import's `faceOfTri` numbering). */
+  face: number;
+  /** The face's smallest curvature radius inside the box (mm). */
+  rhoMm: number;
+  /** The cell its facets must not exceed (mm). */
+  hTarget: number;
+  /** meshStep `normalDeviation` for this face (degrees). */
+  normalDev: number;
+  /** meshStep `maxEdge` for this face (mm). */
+  maxEdge: number;
+}
+
+/** One solved box of a §28 deep probe. */
+export interface RefineDeepLevel {
+  h: number;
+  driverH: number;
+  cells: number;
+  lo: [number, number, number];
+  hi: [number, number, number];
+  /** Scored surface triangles in the box, and how many of them were read —
+   *  the hot zone (§28 dec. 3, amended). */
+  scoredTris: number;
+  readTris: number;
+  /** "coarse" (one corner per cell: the gate only) or "full" (the headline). */
+  depth: "coarse" | "full";
+  /** The gate signal: A1eq's curvature radius at its peak, in this box's
+   *  cells. null = infinite (flat) or no reading. */
+  rhoCells: number | null;
+  rhoMm: number | null;
+  peak: { value: number; x: number; y: number; z: number } | null;
+  /** The peak corner sits on a sharp CAD edge (quadratic refit). */
+  peakCrease: boolean;
+  driverSlip: number;
+  faceStress: number;
+  faceOk: boolean;
+  iterations: number;
+  converged: boolean;
+}
+
+/** One quantity of a §28 deep probe: A1eq's extreme over the deepest box's
+ *  scored surface corners. */
+export interface RefineDeepField {
+  kind: string;
+  value: number;
+  at: { x: number; y: number; z: number };
+  /** The deepest box's raw cell extreme of the same quantity. */
+  cell: number;
+  /** The global's cell reading over the same box. */
+  global: number;
+  deltaPct: number;
+  /** §28 dec. 6: set when the feature is under-resolved — quote the
+   *  conservative end (the upper stress, the lower SF). */
+  interval: [number, number] | null;
+}
+
+/** The §28 deep-probe block (Solid results, Voxel method). */
+export interface RefineDeep {
+  reader: "A1eq";
+  kind: string;
+  gateCells: number;
+  gateFired: boolean;
+  nested: boolean;
+  nestError: string | null;
+  resolved: boolean;
+  /** Which tessellation the box was voxelized and read on. */
+  surface: "retessellated" | "imported";
+  /** Why a re-tessellation handed over was NOT used (a BC covering part of a
+   *  CAD face inside the box). */
+  surfaceNote: string | null;
+  stepImport: boolean;
+  levels: RefineDeepLevel[];
+  fields: RefineDeepField[];
+  /** Front-end note on the re-tessellation step (set by the store, not the
+   *  engine): what was refined, or why nothing was. */
+  facets?: { faces: number; triangles: number; ms: number } | { skipped: string };
+}
+
 /** `localRefine`: the card's whole payload. */
 export interface RefineResult {
   /** Which reading this is. */
@@ -500,6 +603,8 @@ export interface RefineResult {
   solve: { iterations: number; converged: boolean } | null;
   surfaceRecovery: boolean;
   faceDisagreeLimit: number;
+  /** §28: present when a Solid voxel box was read by A1eq. */
+  deep?: RefineDeep | null;
 }
 
 /** One support's reaction (`reactionForces`), in `setBcs` push order — `null`

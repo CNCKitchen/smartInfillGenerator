@@ -18,6 +18,7 @@ import {
 } from "meshstep";
 import type {
   AssemblyTreeNode,
+  StepFaceOverride,
   StepMeshPayload,
   StepTessOpts,
 } from "./StepImporter.ts";
@@ -131,7 +132,8 @@ export async function stepSha256(bytes: ArrayBuffer): Promise<string> {
 export async function convertStepBytes(
   bytes: ArrayBuffer,
   optsIn?: StepTessOpts,
-  onProgress?: (p: ImportProgress) => void
+  onProgress?: (p: ImportProgress) => void,
+  faceOverrides?: Record<number, StepFaceOverride>
 ): Promise<StepMeshPayload> {
   const sha256 = await stepSha256(bytes);
   // STEP is ASCII (ISO-10303-21); latin1 maps bytes 1:1 and never throws,
@@ -157,7 +159,12 @@ export async function convertStepBytes(
       maxEdge: auto.maxEdge,
     };
   }
-  const r = importStep(text, { ...opts, onProgress });
+  // DESIGN §28 dec. 8: per-face overrides (meshStep ≥ 0.1.2; older versions
+  // would silently ignore the option, which is why callers gate on
+  // `meshstepSupportsFaceOverrides` in StepImporter.ts).
+  const importOpts: Parameters<typeof importStep>[1] & { faceOverrides?: Record<number, StepFaceOverride> } =
+    faceOverrides ? { ...opts, onProgress, faceOverrides } : { ...opts, onProgress };
+  const r = importStep(text, importOpts);
 
   const face = densify(r.faceOfTri);
   const solid = densify(r.solidOfTri);

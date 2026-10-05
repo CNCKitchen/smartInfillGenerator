@@ -52,6 +52,24 @@ pub const SCORE_MARGIN_DRIVER_CELLS: f64 = 2.0;
 /// §28 dec. 8: the finest normal deviation a re-tessellation asks for.
 pub const RETESS_MIN_DEG: f64 = 2.0;
 
+/// §28 dec. 3 (amended 2026-10-05, before any validation run): A1eq is read
+/// only where the box's own raw cell field is within this fraction of its
+/// scored extreme (SF: within 1/HOT_FRAC of its minimum). Cost, not accuracy:
+/// on a re-tessellated box the full corner set is ~10⁵ fits. The raw box
+/// cells read −1 … +25 % at every measured peak (stressbench §13.5), so the
+/// true peak's cells are always well above half of the box's cell extreme.
+pub const HOT_FRAC: f64 = 0.5;
+
+/// How much of a level is read (§28 dec. 3–4, amended).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadDepth {
+    /// One corner per cell of the level's grid, in the hot zone: enough to
+    /// place the peak and read the gate (A1eq varies over 2.5–4.5 cells).
+    Coarse,
+    /// Every corner of the hot triangles: the headline.
+    Full,
+}
+
 /// The scalar the headline is the extreme of.
 #[derive(Clone, Copy, Debug)]
 pub enum PeakKind {
@@ -95,8 +113,12 @@ pub struct BoxSurface<'a> {
 
 /// One level's A1eq reading.
 pub struct Reading {
-    /// Scored triangles (indices into the box surface mesh).
+    /// The triangles read: the hot scored ones (indices into the box surface
+    /// mesh).
     pub tris: Vec<u32>,
+    /// Scored triangles before the hot-zone restriction.
+    pub scored: usize,
+    pub depth: ReadDepth,
     /// A1eq per corner of `tris` (`None` where the fit had too little data).
     pub corners: Vec<[Option<Corner>; 3]>,
     /// The headline corner: (index into `tris`, corner 0..3, value, point).
@@ -191,46 +213,164 @@ pub fn scored_tris(surf: &BoxSurface, plan: &BoxPlan, run: &RefineRun, driver_h:
     out
 }
 
-/// Read one solved box with A1eq (`e`, `nu`: the solid material).
-pub fn read_level(surf: &BoxSurface, plan: &BoxPlan, run: &RefineRun, driver_h: f64, e: f64, nu: f64, kind: PeakKind) -> Reading {
-    let tris = scored_tris(surf, plan, run, driver_h);
-    if tris.is_empty() {
-        return Reading { tris, corners: Vec::new(), peak: None, rho_cells: f64::NAN, peak_crease: false };
-    }
-    let mut free = vec![true; surf.mesh.tris.len()];
-    for b in surf.bcs {
-        for &t in &b.tris {
-            if let Some(x) = free.get_mut(t as usize) {
-                *x = false;
-            }
+/// The hot zone of a solved box (§28 dec. 3, amended): the scored triangles
+/// with a scored solid cell within one cell of their centroid whose raw cell
+/// value is within [`HOT_FRAC`] of the box's scored extreme.
+pub fn hot_tris(surf: &BoxSurface, run: &RefineRun, scored: &[u32], e: f64, nu: f64, kind: PeakKind) -> Vec<u32> {
+    use crate::stress::{cell_field_cut, cut_normals, FieldKind};
+    let g = &run.grid;
+    let mat = crate::eps::material_factor(g, &run.eps);
+    let cells: Vec<f32> = match kind {
+        PeakKind::Sf(spec) => {
+            let mask: Vec<bool> = g.scale.iter().map(|&x| x > 0.0).collect();
+            crate::strength::sf_cells_ti(g, &run.u, e, nu, &mat, None, &mask, &spec)
         }
-    }
-    let eval: Vec<usize> = tris.iter().map(|&t| t as usize).collect();
-    let active = active_nodes(&run.grid);
-    let s = Surface { tris: &surf.mesh.tris, face: surf.face, free: &free };
-    let rec = Recovery::new(&run.grid, &run.u, &active, e, nu, s, &eval, Params::default());
-    let corners = rec.read();
-    let mut peak: Option<(usize, usize, f64, [f64; 3])> = None;
-    for (j, c) in corners.iter().enumerate() {
-        for k in 0..3 {
-            let Some(cc) = c[k] else { continue };
-            let v = kind.value(cc.sigma);
-            if !v.is_finite() {
-                continue;
-            }
-            if peak.map_or(true, |p| kind.badness(v) > kind.badness(p.2)) {
-                peak = Some((j, k, v, rec.corner(j, k).0));
-            }
+        PeakKind::S1 | PeakKind::VonMises => {
+            let fk = if matches!(kind, PeakKind::S1) { FieldKind::S1 } else { FieldKind::VonMises };
+            cell_field_cut(g, &run.u, e, nu, &mat, None, [0.0; 3], fk, Some(&cut_normals(g)))
         }
-    }
-    let (rho_cells, peak_crease) = match peak {
-        Some((j, k, _, _)) => {
-            let (p, n, f, crease) = rec.corner(j, k);
-            (rec.rho_cells(p, n, f), crease)
-        }
-        None => (f64::NAN, false),
     };
-    Reading { tris, corners, peak, rho_cells, peak_crease }
+    let mut ext: Option<f64> = None;
+    for (ci, &v) in cells.iter().enumerate() {
+        if !run.score.get(ci).copied().unwrap_or(false) || !v.is_finite() {
+            continue;
+        }
+        let v = v as f64;
+        if ext.map_or(true, |x| kind.badness(v) > kind.badness(x)) {
+            ext = Some(v);
+        }
+    }
+    let Some(ext) = ext else { return scored.to_vec() };
+    let hot = |v: f64| -> bool {
+        match kind {
+            PeakKind::Sf(_) => v <= ext / HOT_FRAC,
+            _ => ext <= 0.0 || v >= HOT_FRAC * ext,
+        }
+    };
+    let mut out = Vec::with_capacity(scored.len());
+    for &t in scored {
+        let tri = &surf.mesh.tris[t as usize];
+        let c: [f64; 3] = std::array::from_fn(|d| (tri[d] as f64 + tri[3 + d] as f64 + tri[6 + d] as f64) / 3.0);
+        let base: [i64; 3] = std::array::from_fn(|d| ((c[d] - g.origin[d]) / g.h).floor() as i64);
+        let mut keep = false;
+        'n: for dz in -1..=1i64 {
+            for dy in -1..=1i64 {
+                for dx in -1..=1i64 {
+                    let (x, y, z) = (base[0] + dx, base[1] + dy, base[2] + dz);
+                    if x < 0 || y < 0 || z < 0 || x >= g.nx as i64 || y >= g.ny as i64 || z >= g.nz as i64 {
+                        continue;
+                    }
+                    let ci = g.cell_index(x as usize, y as usize, z as usize);
+                    if run.score.get(ci).copied().unwrap_or(false) && cells[ci].is_finite() && hot(cells[ci] as f64) {
+                        keep = true;
+                        break 'n;
+                    }
+                }
+            }
+        }
+        if keep {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// A1eq over one solved box: the context (samples, normals, creases) is built
+/// once over the hot zone and read coarse (the gate) and/or full (the
+/// headline).
+pub struct LevelReader<'a> {
+    tris: Vec<u32>,
+    scored: usize,
+    rec: Option<Recovery<'a>>,
+    kind: PeakKind,
+    lat: Lattice,
+}
+
+impl<'a> LevelReader<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(surf: &BoxSurface, plan: &BoxPlan, run: &'a RefineRun, driver_h: f64, e: f64, nu: f64, kind: PeakKind) -> Self {
+        let scored = scored_tris(surf, plan, run, driver_h);
+        let n_scored = scored.len();
+        let tris = hot_tris(surf, run, &scored, e, nu, kind);
+        let lat = Lattice::of(&run.grid);
+        if tris.is_empty() {
+            return Self { tris, scored: n_scored, rec: None, kind, lat };
+        }
+        let mut free = vec![true; surf.mesh.tris.len()];
+        for b in surf.bcs {
+            for &t in &b.tris {
+                if let Some(x) = free.get_mut(t as usize) {
+                    *x = false;
+                }
+            }
+        }
+        let eval: Vec<usize> = tris.iter().map(|&t| t as usize).collect();
+        let active = active_nodes(&run.grid);
+        let s = Surface { tris: &surf.mesh.tris, face: surf.face, free: &free };
+        let rec = Recovery::new(&run.grid, &run.u, &active, e, nu, s, &eval, Params::default());
+        Self { tris, scored: n_scored, rec: Some(rec), kind, lat }
+    }
+
+    pub fn read(&self, depth: ReadDepth) -> Reading {
+        let kind = self.kind;
+        let Some(rec) = &self.rec else {
+            return Reading { tris: self.tris.clone(), scored: self.scored, depth, corners: Vec::new(), peak: None, rho_cells: f64::NAN, peak_crease: false };
+        };
+        let corners = match depth {
+            ReadDepth::Full => rec.read(),
+            ReadDepth::Coarse => {
+                // One corner per lattice cell: the one nearest the cell centre
+                // (ties: the first in triangle order) — deterministic.
+                let lat = self.lat;
+                let mut pick: std::collections::HashMap<u64, (f64, usize, usize)> = Default::default();
+                for j in 0..self.tris.len() {
+                    for k in 0..3 {
+                        let (p, _, _, _) = rec.corner(j, k);
+                        let f: [f64; 3] = std::array::from_fn(|d| (p[d] - lat.origin[d]) / lat.h);
+                        let cell: [i64; 3] = std::array::from_fn(|d| f[d].floor() as i64);
+                        let key = ((cell[2].max(0) as u64) * (lat.n[1] as u64 + 1) + cell[1].max(0) as u64) * (lat.n[0] as u64 + 1) + cell[0].max(0) as u64;
+                        let d2: f64 = (0..3).map(|d| (f[d] - cell[d] as f64 - 0.5).powi(2)).sum();
+                        let e = pick.entry(key).or_insert((f64::INFINITY, j, k));
+                        if d2 < e.0 {
+                            *e = (d2, j, k);
+                        }
+                    }
+                }
+                let mut sel = vec![[false; 3]; self.tris.len()];
+                for (_, (_, j, k)) in pick {
+                    sel[j][k] = true;
+                }
+                rec.read_where(|j, k| sel[j][k])
+            }
+        };
+        let mut peak: Option<(usize, usize, f64, [f64; 3])> = None;
+        for (j, c) in corners.iter().enumerate() {
+            for k in 0..3 {
+                let Some(cc) = c[k] else { continue };
+                let v = kind.value(cc.sigma);
+                if !v.is_finite() {
+                    continue;
+                }
+                if peak.map_or(true, |p| kind.badness(v) > kind.badness(p.2)) {
+                    peak = Some((j, k, v, rec.corner(j, k).0));
+                }
+            }
+        }
+        let (rho_cells, peak_crease) = match peak {
+            Some((j, k, _, _)) => {
+                let (p, n, f, crease) = rec.corner(j, k);
+                (rec.rho_cells(p, n, f), crease)
+            }
+            None => (f64::NAN, false),
+        };
+        Reading { tris: self.tris.clone(), scored: self.scored, depth, corners, peak, rho_cells, peak_crease }
+    }
+}
+
+/// Read one solved box fully (the headline reading of a box that is not
+/// refined further).
+pub fn read_level(surf: &BoxSurface, plan: &BoxPlan, run: &RefineRun, driver_h: f64, e: f64, nu: f64, kind: PeakKind) -> Reading {
+    LevelReader::new(surf, plan, run, driver_h, e, nu, kind).read(ReadDepth::Full)
 }
 
 /// §28 dec. 5: the nested box — refine 4 of the first box's cells, ±8 of
@@ -303,12 +443,18 @@ pub fn deep_probe(req: &DeepRequest) -> Result<DeepResult, RefineError> {
     let (e, nu) = (req.refine.settings.e0, req.refine.settings.nu);
     let (plan, run, _) = submodel::refine(&req.refine)?;
     let driver_h = req.refine.global.h;
-    let reading = read_level(&surf, &plan, &run, driver_h, e, nu, req.kind);
-    let first = Level { plan, run, reading, driver_h };
-    let gate_fired = match (req.gate, first.reading.peak) {
-        (Some(n), Some(_)) => first.reading.rho_cells.is_finite() && first.reading.rho_cells < n,
-        _ => false,
+    // The gate reads a COARSE pass (one corner per box cell); only the level
+    // that ends up as the headline is read in full (§28 dec. 3–4, amended).
+    let (reading, gate_fired) = {
+        let rd = LevelReader::new(&surf, &plan, &run, driver_h, e, nu, req.kind);
+        let coarse = rd.read(ReadDepth::Coarse);
+        let fire = match (req.gate, coarse.peak) {
+            (Some(n), Some(_)) => coarse.rho_cells.is_finite() && coarse.rho_cells < n,
+            _ => false,
+        };
+        if fire { (coarse, true) } else { (rd.read(ReadDepth::Full), false) }
     };
+    let first = Level { plan, run, reading, driver_h };
     if !gate_fired {
         return Ok(DeepResult { first, nested: None, nest_error: None, gate_fired });
     }

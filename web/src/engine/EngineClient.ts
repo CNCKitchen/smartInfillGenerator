@@ -18,6 +18,7 @@ import type {
   RefineMode,
   RefineOverlay,
   RefinePlan,
+  RefineRetessFace,
   RefineResult,
   RefineSurface,
   SectionVolume,
@@ -518,6 +519,31 @@ export class EngineClient {
       mode,
       printed,
     });
+  }
+
+  /** §28 dec. 8 — the per-face re-tessellation a probe at this point needs. */
+  refineRetess(
+    at: [number, number, number],
+    halfCells: number,
+    refine: number,
+    normalDev: number,
+    maxEdge: number
+  ): Promise<RefineRetessFace[]> {
+    return this.call({ op: "refineRetess", x: at[0], y: at[1], z: at[2], halfCells, refine, normalDev, maxEdge });
+  }
+
+  /** §28 dec. 9 — hand over a re-tessellation for the next `localRefine`. The
+   *  buffers are TRANSFERRED (the caller's copies are emptied). */
+  setRefineSurface(positions: Float32Array, indices: Uint32Array, faceOfTri: Uint32Array): Promise<void> {
+    return this.call(
+      { op: "setRefineSurface", positions, indices, faceOfTri },
+      [positions.buffer, indices.buffer, faceOfTri.buffer]
+    );
+  }
+
+  /** A copy of the loaded model's STEP bytes, or null for a mesh import. */
+  stepSource(): Promise<Uint8Array | null> {
+    return this.call({ op: "stepSource" });
   }
 
   /** The refined box drawn in place — the part surface clipped to the box, or

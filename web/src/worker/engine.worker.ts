@@ -584,10 +584,38 @@ self.onmessage = async (ev: MessageEvent<EngineWorkerRequest>) => {
                 kind: msg.kind,
                 mode: msg.mode,
                 printed: msg.printed,
+                deep: msg.deep,
               })
             )
           )
         );
+        return;
+      }
+      // DESIGN §28 — the per-face re-tessellation the deep probe asks for, the
+      // re-tessellated surface it then reads, and the STEP bytes it is cut from.
+      case "refineRetess": {
+        reply(
+          msg,
+          JSON.parse(
+            requireModel().refine_retess_request(
+              msg.x, msg.y, msg.z, msg.halfCells, msg.refine, msg.normalDev, msg.maxEdge
+            )
+          )
+        );
+        return;
+      }
+      case "setRefineSurface":
+        requireModel().set_refine_surface(msg.positions, msg.indices, msg.faceOfTri);
+        break;
+      case "stepSource": {
+        const b = lastModel?.bytes ?? null;
+        const head = b ? new TextDecoder("iso-8859-1").decode(b.subarray(0, 256)) : "";
+        if (!b || !head.includes("ISO-10303-21")) {
+          reply(msg, null);
+          return;
+        }
+        const copy = new Uint8Array(b);
+        reply(msg, copy, [copy.buffer]);
         return;
       }
       case "refineOverlay": {

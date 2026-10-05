@@ -1724,7 +1724,9 @@ console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project
   // Both come from the same scored cells; the picture is those cells averaged to
   // the nodes, which only ever shaves the peak. If this inverts, the legend and
   // the card are reading different fields.
-  const s1r = out.fields.find((f) => f.kind === "s1");
+  // On a Solid voxel run the reported reading is A1eq's (§28): the overlay then
+  // draws A1eq's corner values, so the invariant holds against that headline.
+  const s1r = out.deep ? out.deep.fields.find((f) => f.kind === "s1") : out.fields.find((f) => f.kind === "s1");
   const drawnMax = drawn.reduce((a, b) => Math.max(a, b), -Infinity);
   assert(drawnMax <= s1r.value * (1 + 1e-4),
     `the drawn peak (${drawnMax.toFixed(3)}) sits at or below the reported one (${s1r.value.toFixed(3)})`);
@@ -1757,6 +1759,100 @@ console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project
   let goneSurf = false;
   try { m.refine_surface("s1"); } catch { goneSurf = true; }
   assert(goneSurf, "clear_refine drops the surface overlay too");
+
+  // ---- DESIGN §28: the deep probe on a Solid voxel run ----
+  //
+  // Accuracy is stressbench's (§15) and `tests/deepprobe.rs`'s job. Here: the
+  // report shape the card reads, the gate staying off on a flat face, A1eq
+  // against beam theory, and the two paths that must keep the §27 reading.
+  {
+    assert(out.deep && out.deep.reader === "A1eq", "a Solid voxel refinement is read by A1eq (§28 dec. 2)");
+    assert(out.deep.gateFired === false && out.deep.nested === false && out.deep.levels.length === 1,
+      "a flat face does not trip the resolution gate");
+    assert(out.deep.resolved === true, "a flat face counts as resolved (no interval)");
+    assert(out.deep.surface === "imported", "an STL box reads the imported facets");
+    const ds1 = out.deep.fields.find((f) => f.kind === "s1");
+    assert(ds1 && Number.isFinite(ds1.value) && ds1.interval === null, "A1eq sigma1 reported, no interval when resolved");
+    assert(out.deep.fields.some((f) => f.kind === "vm") && out.deep.fields.some((f) => f.kind === "sf"),
+      "A1eq reports all three quantities");
+    // Cantilever, -z tip load, top fibre in tension: σ = F·(L − x)·c / I.
+    const beam = 20 * (40 - ds1.at.x) * 3 / (6 * 6 ** 3 / 12);
+    assert(Math.abs(ds1.value - beam) < 0.08 * beam,
+      `A1eq on a flat face reads beam theory (${ds1.value.toFixed(3)} vs ${beam.toFixed(3)} at x ${ds1.at.x.toFixed(2)})`);
+    const base = { x: at[0], y: at[1], z: at[2], halfCells: 6, refine: 4, cellCap: 8_000_000, kind: "s1" };
+    const plain = JSON.parse(m.local_refine(JSON.stringify({ ...base, printed: null, deep: false })));
+    assert(!plain.deep, "deep: false keeps the plain §27 reading");
+    const printed = JSON.parse(m.local_refine(JSON.stringify({
+      ...base,
+      printed: { infillPct: 20, exponent: 1.5, coeff: 1.0, perimeters: 2, lineWidth: 0.45, topBottomLayers: 4, layerHeight: 0.2, anisotropic: false },
+    })));
+    assert(!printed.deep && printed.attribution !== null, "an As-printed refinement keeps the §27 two-run reading (§28 dec. 1)");
+    m.clear_refine();
+  }
+
+  // §28 on a tight groove: the gate fires and ONE nested box resolves it.
+  {
+    // Ø6 × 12 shaft along x, semicircular groove r 0.5 centred on the surface
+    // at x = 6, as an STL (segmentation patches stand in for CAD faces).
+    const R = 3, RG = 0.5, XG = 6, L = 12, NT = 96;
+    const prof = [];
+    for (let x = 0; x < XG - RG - 1e-9; x += 0.25) prof.push([x, R]);
+    prof.push([XG - RG, R]);
+    for (let i = 1; i <= 24; i++) {
+      const a = Math.PI + Math.PI * i / 24;
+      prof.push([XG + RG * Math.cos(a), R + RG * Math.sin(a)]);
+    }
+    for (let x = XG + RG + 0.25; x < L - 1e-9; x += 0.25) prof.push([x, R]);
+    prof.push([L, R]);
+    const pt = (x, r, i) => {
+      const th = 2 * Math.PI * (i % NT) / NT;
+      return [x, r * Math.cos(th), r * Math.sin(th)];
+    };
+    const tris = [];
+    for (let k = 0; k + 1 < prof.length; k++) {
+      const [[x0, r0], [x1, r1]] = [prof[k], prof[k + 1]];
+      for (let i = 0; i < NT; i++) {
+        const [a, b, c, d] = [pt(x0, r0, i), pt(x0, r0, i + 1), pt(x1, r1, i + 1), pt(x1, r1, i)];
+        tris.push([a, b, c], [a, c, d]);
+      }
+    }
+    for (let i = 0; i < NT; i++) tris.push([[0, 0, 0], pt(0, R, i + 1), pt(0, R, i)]);
+    for (let i = 0; i < NT; i++) tris.push([[L, 0, 0], pt(L, R, i), pt(L, R, i + 1)]);
+    const g = new Model(stlBytes(tris), "groove");
+    const gsel = patchSelector(g);
+    g.set_material(200000, 0.3, 7.85, 500, 500);
+    g.set_voxel_size(0.5);
+    g.add_fixed(gsel(0, "min"));
+    g.add_force(gsel(0, "max"), 2000, 0, 0);
+    assert(JSON.parse(g.solve()).converged, "groove driver solve converged");
+    const t0 = Date.now();
+    const gr = JSON.parse(g.local_refine(JSON.stringify({
+      x: XG, y: R - RG, z: 0, halfCells: 8, refine: 4, cellCap: 8_000_000, kind: "vm", printed: null,
+    })));
+    const dl = gr.deep;
+    assert(dl && dl.gateFired === true, `the gate fires on a 0.5 mm groove (rho ${dl && dl.levels[0].rhoCells.toFixed(2)} box cells)`);
+    assert(Math.abs(dl.levels[0].rhoCells - RG / dl.levels[0].h) < 0.7, "the gate signal is the groove radius in box cells");
+    assert(dl.nested === true && dl.levels.length === 2, "one nested box ran");
+    const [l0, l1] = dl.levels;
+    assert(l1.rhoCells >= dl.gateCells && dl.resolved === true,
+      `the nested box resolves the groove (${l1.rhoCells.toFixed(1)} of its cells per radius)`);
+    for (let d = 0; d < 3; d++) {
+      assert(l1.lo[d] >= l0.lo[d] - 1e-9 && l1.hi[d] <= l0.hi[d] + 1e-9, `nested box inside the first on axis ${d}`);
+    }
+    assert(l1.driverSlip < 5e-3, `the nested box is driven by the first (slip ${l1.driverSlip.toExponential(2)})`);
+    const gvm = dl.fields.find((f) => f.kind === "vm");
+    assert(gvm && Number.isFinite(gvm.value) && gvm.value > 0.98 * l0.peak.value,
+      `nested A1eq ${gvm.value.toFixed(1)} vs first ${l0.peak.value.toFixed(1)} MPa`);
+    const gs = g.refine_surface("vm");
+    const gdrawn = Array.from(gs[1]).filter((v) => Number.isFinite(v));
+    const gmax = gdrawn.reduce((a, b) => Math.max(a, b), -Infinity);
+    assert(gdrawn.length > 0 && gmax <= gvm.value * (1 + 1e-4),
+      `the drawn A1eq peak (${gmax.toFixed(2)}) is the reported one (${gvm.value.toFixed(2)})`);
+    assert(Math.abs(gmax - gvm.value) <= 1e-3 * gvm.value, "drawn max equals the headline (same corners)");
+    assert(g.refine_hull()[0].length > 0, "the deepest box's voxel hull is drawable");
+    console.log(`  §28 groove: rho ${l0.rhoCells.toFixed(2)} -> ${l1.rhoCells.toFixed(2)} cells, vm ${l0.peak.value.toFixed(1)} -> ${gvm.value.toFixed(1)} MPa, ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    g.free();
+  }
 
   // ---- DESIGN Â§27.6: the SURFACE-SHELL read-back modes ----
   //

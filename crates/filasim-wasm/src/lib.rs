@@ -738,6 +738,29 @@ pub struct Model {
     /// Live LOCAL REFINEMENT (DESIGN §27), one at a time. Transient by design:
     /// never stashed, never saved, dropped whenever the grid or the results are.
     refine: Option<RefineState>,
+    /// A re-tessellation of the part for the NEXT deep probe (DESIGN §28 dec.
+    /// 8–9), handed over by the front end after meshStep refined the faces the
+    /// box touches. Consumed by `local_refine`; dropped with the geometry.
+    refine_pending_surface: Option<BoxSurfaceMesh>,
+}
+
+/// A whole, watertight tessellation of the part with a dense CAD face id per
+/// triangle — the surface a §28 deep-probe box voxelizes and reads.
+struct BoxSurfaceMesh {
+    mesh: TriMesh,
+    face: Vec<u32>,
+}
+
+/// The §28 deep-probe reading kept for the overlay: the A1eq tensors at the
+/// corners of the deepest box's scored triangles.
+struct DeepState {
+    /// The re-tessellated surface the box was read on; `None` = the working
+    /// mesh.
+    surface: Option<BoxSurfaceMesh>,
+    /// Scored triangles of the deepest level (indices into that surface).
+    tris: Vec<u32>,
+    corners: Vec<[Option<filasim_core::surfrecover::Corner>; 3]>,
+    spec: filasim_core::strength::StrengthSpec,
 }
 
 /// A finished LOCAL REFINEMENT (DESIGN §27) — one at a time, session-only,
@@ -752,6 +775,9 @@ struct RefineState {
     head: Option<filasim_core::submodel::RefineRun>,
     /// The surface-shell reading (§27.6). `None` in [`RefineMode::Voxel`].
     shell: Option<ShellState>,
+    /// The §28 deep-probe reading (Solid results, Voxel method). `plan` and
+    /// `head` are then the DEEPEST box's.
+    deep: Option<DeepState>,
 }
 
 /// A finished SURFACE-SHELL reading: the stress computed on the part's own
@@ -823,6 +849,10 @@ struct RefineOpts {
     #[serde(default)]
     mode: String,
     printed: Option<PrintedOpts>,
+    /// §28: read a Solid voxel box with A1eq and gate a nested box (default
+    /// on). `false` keeps the plain §27 reading.
+    #[serde(default)]
+    deep: Option<bool>,
 }
 
 /// Map a display field kind onto the three quantities a refinement reports.
@@ -1128,6 +1158,7 @@ impl Model {
             build_peel: None,
             sweep: None,
             refine: None,
+            refine_pending_surface: None,
             build_grid: None,
             build_eps: None,
             build_eigen: [0.0; 3],
@@ -1295,6 +1326,8 @@ impl Model {
         self.opt = None;
         self.results.clear(); // geometry moved — stashed results no longer align
         self.sweep = None;
+        self.refine = None;
+        self.refine_pending_surface = None;
         Ok(())
     }
 
@@ -4071,6 +4104,14 @@ impl Model {
         // same click cover the same region of space and stay comparable.
         let plan = sm::plan(grid, center, half_cells, refine).map_err(err)?;
 
+        // §28: a Solid result read by the voxel method goes through the deep
+        // probe — A1eq on the box surface, the resolution gate, one nested box.
+        if mode == RefineMode::Voxel && printed.is_none() && o.deep.unwrap_or(true) {
+            let pending = self.refine_pending_surface.take();
+            return self.deep_refine(&o, plan, pending);
+        }
+        self.refine_pending_surface = None;
+
         let (head, inherit) = if mode.solves() {
             let req = sm::RefineRequest {
                 mesh: &self.mesh,
@@ -4096,7 +4137,314 @@ impl Model {
         let shell = mode.shells().then(|| self.build_shell(&plan, head.as_ref())).transpose()?;
         let report =
             self.refine_report(mode, &plan, head.as_ref(), inherit.as_ref(), shell.as_ref(), &o.kind)?;
-        self.refine = Some(RefineState { plan, head, shell });
+        self.refine = Some(RefineState { plan, head, shell, deep: None });
+        Ok(report)
+    }
+
+    /// CAD face (dense id) of every working-mesh triangle for a STEP import —
+    /// the face ids meshStep's `faceOfTri` densifies to — or the segmentation
+    /// patches of a mesh import (crease detection only).
+    fn work_faces(&self) -> Vec<u32> {
+        match &self.cad_face_of_orig {
+            Some(fot) => self.parents.iter().map(|&p| fot[p as usize]).collect(),
+            None => self.seg.patch_of_tri.clone(),
+        }
+    }
+
+    fn refine_strength_spec(&self) -> filasim_core::strength::StrengthSpec {
+        filasim_core::strength::StrengthSpec {
+            measure: filasim_core::strength::SfMeasure::Both,
+            strength: self.strength,
+            strength_z: self.strength_z,
+            shear_z: self.shear_strength_z_eff(),
+        }
+    }
+
+    /// Hand over a re-tessellation of the part for the next deep probe
+    /// (DESIGN §28 dec. 9): indexed positions in the ANALYSIS frame, and a
+    /// dense CAD face id per triangle (the import's numbering). Must cover the
+    /// whole part — the box voxelizes it with the same winding-number test as
+    /// the global grid.
+    pub fn set_refine_surface(
+        &mut self,
+        positions: &[f32],
+        indices: &[u32],
+        face_of_tri: &[u32],
+    ) -> Result<(), JsValue> {
+        if self.cad_face_of_orig.is_none() {
+            return Err(err("re-tessellation needs a STEP import"));
+        }
+        let nv = positions.len() / 3;
+        let nt = indices.len() / 3;
+        if positions.len() % 3 != 0 || indices.len() % 3 != 0 || nt == 0 {
+            return Err(err("positions/indices must be xyz / triangle triples"));
+        }
+        if face_of_tri.len() != nt {
+            return Err(err("face_of_tri length must equal the triangle count"));
+        }
+        let nf = self.cad_face_of_orig.as_ref().map_or(0, |f| f.iter().copied().max().map_or(0, |m| m as usize + 1));
+        if face_of_tri.iter().any(|&f| f as usize >= nf) {
+            return Err(err("face ids do not belong to this import"));
+        }
+        let mut tris = Vec::with_capacity(nt);
+        for t in indices.chunks_exact(3) {
+            let mut tri = [0f32; 9];
+            for (k, &v) in t.iter().enumerate() {
+                let v = v as usize;
+                if v >= nv {
+                    return Err(err("index out of range"));
+                }
+                tri[3 * k..3 * k + 3].copy_from_slice(&positions[3 * v..3 * v + 3]);
+            }
+            tris.push(tri);
+        }
+        self.refine_pending_surface = Some(BoxSurfaceMesh {
+            mesh: TriMesh::from_triangles(tris),
+            face: face_of_tri.to_vec(),
+        });
+        Ok(())
+    }
+
+    /// Drop a pending re-tessellation without probing.
+    pub fn clear_refine_surface(&mut self) {
+        self.refine_pending_surface = None;
+    }
+
+    /// DESIGN §28 dec. 8: the per-face meshStep overrides a probe at this
+    /// point needs, priced from the working mesh alone (no solve). JSON array
+    /// of `{ face, rhoMm, hTarget, normalDev, maxEdge }` — `face` the dense
+    /// CAD face id; empty for a mesh import or when no face needs it.
+    pub fn refine_retess_request(
+        &self,
+        x: f64,
+        y: f64,
+        z: f64,
+        half_cells: u32,
+        refine: u32,
+        normal_dev_deg: f64,
+        max_edge: f64,
+    ) -> Result<String, JsValue> {
+        let (grid, _) = self.grid.as_ref().ok_or_else(|| err("no grid — run Solve first"))?;
+        if self.cad_face_of_orig.is_none() {
+            return Ok("[]".into());
+        }
+        let plan = filasim_core::submodel::plan(
+            grid,
+            [x, y, z],
+            half_cells.max(1) as usize,
+            refine.max(1) as usize,
+        )
+        .map_err(err)?;
+        let faces = self.work_faces();
+        let req = filasim_core::deepprobe::retess_request(
+            &self.mesh,
+            &faces,
+            &plan,
+            filasim_core::deepprobe::GATE_CELLS,
+            normal_dev_deg,
+            max_edge,
+        );
+        Ok(serde_json::Value::Array(
+            req.iter()
+                .map(|o| {
+                    serde_json::json!({
+                        "face": o.face,
+                        "rhoMm": o.rho_mm,
+                        "hTarget": o.h_target,
+                        "normalDev": o.normal_dev_deg,
+                        "maxEdge": o.max_edge,
+                    })
+                })
+                .collect(),
+        )
+        .to_string())
+    }
+
+    /// The §28 deep probe: first box, A1eq, gate, nested box, A1eq — on the
+    /// re-tessellated surface when one was handed over and its BCs carry over.
+    fn deep_refine(
+        &mut self,
+        o: &RefineOpts,
+        plan0: filasim_core::submodel::BoxPlan,
+        pending: Option<BoxSurfaceMesh>,
+    ) -> Result<String, JsValue> {
+        use filasim_core::deepprobe as dp;
+        use filasim_core::submodel as sm;
+        let sol = self.solution.as_ref().ok_or_else(|| err("no solution"))?;
+        let (grid, _) = self.grid.as_ref().ok_or_else(|| err("no grid"))?;
+        let work_faces = self.work_faces();
+        // §28 dec. 9: the re-tessellated surface, if its BCs carry over.
+        let (surface, surface_note, mapped) = match pending {
+            Some(bs) => match dp::map_bcs_by_face(&self.bcs, &self.mesh, &work_faces, &bs.face, plan0.lo, plan0.hi) {
+                Ok(b) => (Some(bs), None, Some(b)),
+                Err(e) => (None, Some(e), None),
+            },
+            None => (None, None, None),
+        };
+        let (mesh, faces, bcs): (&TriMesh, &[u32], &[filasim_core::attach::BcSpec]) = match (&surface, &mapped) {
+            (Some(bs), Some(b)) => (&bs.mesh, &bs.face, b),
+            _ => (&self.mesh, &work_faces, &self.bcs),
+        };
+        let live = normalize_refine_kind(&o.kind);
+        let spec = self.refine_strength_spec();
+        let kind = match live {
+            "vm" => dp::PeakKind::VonMises,
+            "sf" => dp::PeakKind::Sf(spec),
+            _ => dp::PeakKind::S1,
+        };
+        let req = dp::DeepRequest {
+            refine: sm::RefineRequest {
+                mesh,
+                global: grid,
+                u_global: &sol.u,
+                eps_global: self.solution_eps.as_deref(),
+                bcs,
+                settings: &self.settings,
+                accel: self.accel,
+                density: self.density,
+                printed: None,
+                center: [o.x, o.y, o.z],
+                half_cells: o.half_cells.max(1) as usize,
+                refine: o.refine.max(1) as usize,
+                cell_cap: o.cell_cap as usize,
+            },
+            face: faces,
+            kind,
+            gate: Some(dp::GATE_CELLS),
+        };
+        let res = dp::deep_probe(&req).map_err(err)?;
+        let deepest = res.deepest();
+        let plan = deepest.plan;
+        // The cell readings (raw convention, as §27) of the deepest box.
+        let mut fields = Vec::new();
+        let mut cells_of: std::collections::HashMap<&str, (f64, f64)> = Default::default();
+        for k in ["s1", "vm", "sf"] {
+            if let Ok((v, g, j)) = self.refine_one_field(&plan, &deepest.run, k) {
+                cells_of.insert(k, (v, g));
+                fields.push(j);
+            }
+        }
+        let kinds: [(&str, dp::PeakKind); 3] =
+            [("s1", dp::PeakKind::S1), ("vm", dp::PeakKind::VonMises), ("sf", dp::PeakKind::Sf(spec))];
+        let resolved = res.resolved();
+        let level_json = |l: &dp::Level| {
+            let r = &l.reading;
+            let peak = r.peak.map(|(_, _, v, p)| serde_json::json!({ "value": v, "x": p[0], "y": p[1], "z": p[2] }));
+            serde_json::json!({
+                "h": l.plan.h,
+                "driverH": l.driver_h,
+                "cells": l.plan.cells,
+                "lo": l.plan.lo,
+                "hi": l.plan.hi,
+                "scoredTris": r.scored,
+                "readTris": r.tris.len(),
+                "depth": match r.depth { dp::ReadDepth::Coarse => "coarse", dp::ReadDepth::Full => "full" },
+                "rhoCells": r.rho_cells,
+                "rhoMm": r.rho_cells * l.plan.h,
+                "peak": peak,
+                "peakCrease": r.peak_crease,
+                "driverSlip": l.run.diag.driver_slip,
+                "faceStress": l.run.diag.face_stress,
+                "faceOk": l.run.diag.face_ok(),
+                "iterations": l.run.iterations,
+                "converged": l.run.converged,
+            })
+        };
+        let mut deep_fields = Vec::new();
+        for (k, pk) in kinds {
+            let is_sf = k == "sf";
+            let mut best: Option<(f64, [f64; 3])> = None;
+            let r = &deepest.reading;
+            for (j, c) in r.corners.iter().enumerate() {
+                for kk in 0..3 {
+                    let Some(cc) = c[kk] else { continue };
+                    let v = pk.value(cc.sigma);
+                    if !v.is_finite() {
+                        continue;
+                    }
+                    if best.map_or(true, |b| if is_sf { v < b.0 } else { v > b.0 }) {
+                        let t = &mesh.tris[r.tris[j] as usize];
+                        best = Some((v, [t[3 * kk] as f64, t[3 * kk + 1] as f64, t[3 * kk + 2] as f64]));
+                    }
+                }
+            }
+            let Some((value, at)) = best else { continue };
+            let (cell, global) = cells_of.get(k).copied().unwrap_or((f64::NAN, f64::NAN));
+            // §28 dec. 6: under-resolved → the interval to the cell extreme,
+            // whose error ran the other way on every measured notch.
+            let interval = (!resolved).then(|| {
+                if is_sf {
+                    [if cell.is_finite() { value.min(cell) } else { value }, value]
+                } else {
+                    [value, if cell.is_finite() { value.max(cell) } else { value }]
+                }
+            });
+            deep_fields.push(serde_json::json!({
+                "kind": k,
+                "value": value,
+                "at": { "x": at[0], "y": at[1], "z": at[2] },
+                "cell": cell,
+                "global": global,
+                "deltaPct": if global.is_finite() && global.abs() > 1e-12 {
+                    (value - global) / global.abs() * 100.0
+                } else {
+                    f64::NAN
+                },
+                "interval": interval,
+            }));
+        }
+        let mut levels = vec![level_json(&res.first)];
+        if let Some(n) = &res.nested {
+            levels.push(level_json(n));
+        }
+        let d = &deepest.run.diag;
+        let report = serde_json::json!({
+            "mode": "voxel",
+            "box": { "lo": plan.lo, "hi": plan.hi, "h": plan.h, "cells": plan.cells },
+            "fields": fields,
+            "shell": serde_json::Value::Null,
+            "headline": cells_of.get(live).map(|(a, b)| serde_json::json!({ "refined": a, "global": b })),
+            "attribution": serde_json::Value::Null,
+            "diag": {
+                "drivenNodes": d.driven_nodes,
+                "undrivenNodes": d.undriven_nodes,
+                "driverSlip": d.driver_slip,
+                "faceStress": d.face_stress,
+                "faceOk": d.face_ok(),
+                "excludedCells": d.excluded_cells,
+                "scoredCells": d.scored_cells,
+                "peakNearFace": self.refine_peak_near_face(&deepest.run, live)?,
+            },
+            "solve": { "iterations": deepest.run.iterations, "converged": deepest.run.converged },
+            "surfaceRecovery": self.surface_recovery,
+            "faceDisagreeLimit": sm::FACE_DISAGREE,
+            "deep": {
+                "reader": "A1eq",
+                "kind": live,
+                "gateCells": dp::GATE_CELLS,
+                "gateFired": res.gate_fired,
+                "nested": res.nested.is_some(),
+                "nestError": res.nest_error.as_ref().map(|e| e.to_string()),
+                "resolved": resolved,
+                "surface": if surface.is_some() { "retessellated" } else { "imported" },
+                "surfaceNote": surface_note,
+                "stepImport": self.cad_face_of_orig.is_some(),
+                "levels": levels,
+                "fields": deep_fields,
+            },
+        })
+        .to_string();
+        // Keep the deepest box for the overlay and the hull.
+        let (head, reading) = match res.nested {
+            Some(n) => (n.run, n.reading),
+            None => (res.first.run, res.first.reading),
+        };
+        self.refine = Some(RefineState {
+            plan,
+            head: Some(head),
+            shell: None,
+            deep: Some(DeepState { surface, tris: reading.tris, corners: reading.corners, spec }),
+        });
         Ok(report)
     }
 
@@ -4687,6 +5035,9 @@ impl Model {
         if let Some(sh) = st.shell.as_ref() {
             return self.refine_shell_surface(st, sh, kind);
         }
+        if let Some(dp) = st.deep.as_ref() {
+            return self.refine_deep_surface(st, dp, kind);
+        }
         let run = st
             .head
             .as_ref()
@@ -4728,6 +5079,71 @@ impl Model {
             for v in 0..3 {
                 let p = [t[3 * v] as f64, t[3 * v + 1] as f64, t[3 * v + 2] as f64];
                 let u = filasim_core::submodel::sample_u(g, &run.u, &act, p).unwrap_or([0.0; 3]);
+                disp.extend_from_slice(&[u[0] as f32, u[1] as f32, u[2] as f32]);
+            }
+        }
+        let flat: Vec<f32> = tris.iter().flat_map(|t| t.iter().copied()).collect();
+        Ok(js_sys::Array::of3(
+            &js_sys::Float32Array::from(flat.as_slice()),
+            &js_sys::Float32Array::from(values.as_slice()),
+            &js_sys::Float32Array::from(disp.as_slice()),
+        ))
+    }
+
+    /// `refine_surface` for a §28 deep-probe reading: the box surface clipped
+    /// to the deepest box, the scored triangles carrying A1eq's corner values
+    /// (linear across each triangle — the recovery is a point reading at the
+    /// corners), everything else mask grey. The scored triangles lie wholly
+    /// inside the box, so `max(drawn) = reported` exactly.
+    fn refine_deep_surface(&self, st: &RefineState, dp: &DeepState, kind: &str) -> Result<js_sys::Array, JsValue> {
+        let run = st.head.as_ref().ok_or_else(|| err("no sub grid"))?;
+        let mesh = dp.surface.as_ref().map_or(&self.mesh, |s| &s.mesh);
+        let (lo, hi) = (st.plan.lo, st.plan.hi);
+        let eps = 1e-6 * st.plan.h.max(1.0);
+        let (tris, parent) = clip_tris_to_box_parents(&mesh.tris, lo, hi, eps);
+        if tris.is_empty() {
+            return Err(err("no part surface inside the refinement box"));
+        }
+        let pk = match normalize_refine_kind(kind) {
+            "vm" => filasim_core::deepprobe::PeakKind::VonMises,
+            "sf" => filasim_core::deepprobe::PeakKind::Sf(dp.spec),
+            _ => filasim_core::deepprobe::PeakKind::S1,
+        };
+        let mut slot = std::collections::HashMap::with_capacity(dp.tris.len());
+        for (j, &t) in dp.tris.iter().enumerate() {
+            slot.insert(t, j);
+        }
+        let mut values = Vec::with_capacity(tris.len() * 3);
+        for (frag, &p) in tris.iter().zip(&parent) {
+            let corner = slot.get(&p).map(|&j| dp.corners[j]);
+            let src = &mesh.tris[p as usize];
+            for v in 0..3 {
+                let val = match corner {
+                    Some(c) => {
+                        // Barycentric weights of the fragment vertex in its parent.
+                        let q = [frag[3 * v] as f64, frag[3 * v + 1] as f64, frag[3 * v + 2] as f64];
+                        let w = barycentric(src, q);
+                        let mut acc = 0f64;
+                        let mut ok = true;
+                        for k in 0..3 {
+                            match c[k] {
+                                Some(cc) => acc += w[k] * pk.value(cc.sigma),
+                                None => ok = false,
+                            }
+                        }
+                        if ok { acc as f32 } else { f32::NAN }
+                    }
+                    None => f32::NAN,
+                };
+                values.push(val);
+            }
+        }
+        let act = filasim_core::solve::active_nodes(&run.grid);
+        let mut disp = Vec::with_capacity(tris.len() * 9);
+        for t in &tris {
+            for v in 0..3 {
+                let p = [t[3 * v] as f64, t[3 * v + 1] as f64, t[3 * v + 2] as f64];
+                let u = filasim_core::submodel::sample_u(&run.grid, &run.u, &act, p).unwrap_or([0.0; 3]);
                 disp.extend_from_slice(&[u[0] as f32, u[1] as f32, u[2] as f32]);
             }
         }
@@ -6381,6 +6797,24 @@ fn clip_tris_to_box(tris: &[[f32; 9]], lo: [f64; 3], hi: [f64; 3], eps: f64) -> 
 /// slivers, and a sliver's constant-strain gradient is noise — `surfshell`
 /// drops them outright), while the picture has to stop at the box face. The
 /// parent map is what lets one triangle's reading paint its own fragments.
+/// Barycentric weights of `q` (on or near the plane of `t`) in triangle `t`,
+/// clamped to the triangle — exact for a vertex of `t`.
+fn barycentric(t: &[f32; 9], q: [f64; 3]) -> [f64; 3] {
+    let v = |k: usize| [t[3 * k] as f64, t[3 * k + 1] as f64, t[3 * k + 2] as f64];
+    let (a, b, c) = (v(0), v(1), v(2));
+    let sub = |x: [f64; 3], y: [f64; 3]| [x[0] - y[0], x[1] - y[1], x[2] - y[2]];
+    let dot = |x: [f64; 3], y: [f64; 3]| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+    let (e0, e1, e2) = (sub(b, a), sub(c, a), sub(q, a));
+    let (d00, d01, d11, d20, d21) = (dot(e0, e0), dot(e0, e1), dot(e1, e1), dot(e2, e0), dot(e2, e1));
+    let den = d00 * d11 - d01 * d01;
+    if den.abs() < 1e-30 {
+        return [1.0 / 3.0; 3];
+    }
+    let wv = ((d11 * d20 - d01 * d21) / den).clamp(0.0, 1.0);
+    let ww = ((d00 * d21 - d01 * d20) / den).clamp(0.0, 1.0 - wv);
+    [1.0 - wv - ww, wv, ww]
+}
+
 fn clip_tris_to_box_parents(
     tris: &[[f32; 9]],
     lo: [f64; 3],

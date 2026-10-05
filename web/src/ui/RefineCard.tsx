@@ -21,7 +21,13 @@ import {
   useStore,
   type RefineTier,
 } from "../store";
-import type { RefineField, RefineMode, RefineShellField } from "../engine/EngineProtocol";
+import type {
+  RefineDeep,
+  RefineDeepField,
+  RefineField,
+  RefineMode,
+  RefineShellField,
+} from "../engine/EngineProtocol";
 import { format } from "../units";
 
 /** Card width; the position is clamped so it never leaves the viewport. */
@@ -138,6 +144,61 @@ function shellReading(f: RefineShellField, mode: RefineMode) {
   );
 }
 
+/** The headline for a §28 DEEP-PROBE reading: A1eq on the part surface in the
+ *  deepest box, with what the card must not let a reader miss — how many box
+ *  cells span the feature radius, whether a nested box ran, and, when the
+ *  feature is still under-resolved, the interval and which end to quote. The
+ *  box's own cell extreme sits underneath, labelled: it errs the other way. */
+function deepReading(d: RefineDeep, f: RefineDeepField, faceOk: boolean) {
+  const last = d.levels[d.levels.length - 1];
+  const sf = f.kind === "sf";
+  const rho =
+    last.rhoCells === null
+      ? "flat surface"
+      : `${last.rhoCells.toFixed(1)} cells per radius (ρ ≈ ${(last.rhoMm ?? 0).toFixed(2)} mm)`;
+  const facets = d.facets;
+  const facetLine =
+    d.surface === "retessellated" && facets && !("skipped" in facets)
+      ? `read on ${facets.faces} re-tessellated CAD face${facets.faces === 1 ? "" : "s"} (facets ≤ the box cell)`
+      : d.surfaceNote
+        ? `read on the imported facets: ${d.surfaceNote}`
+        : facets && "skipped" in facets
+          ? `read on the imported facets — ${facets.skipped}. A deep box can over-read a faceted fillet.`
+          : facets && facets.faces === 0
+            ? "the imported facets are already finer than the box cell"
+            : "read on the imported facets — a deep box can over-read a faceted fillet";
+  return (
+    <div className={`refinemain${faceOk ? "" : " provisional"}`}>
+      <div className="refinequant">{label(f.kind)} · on the part surface</div>
+      <div className="refinevalue">
+        {f.interval ? (
+          <>
+            {quantity(f.kind, f.interval[0])}
+            <span className="refinerange"> → {quantity(f.kind, f.interval[1])}</span>
+          </>
+        ) : (
+          quantity(f.kind, f.value)
+        )}
+      </div>
+      <div className="refinevs">
+        global read {globalValue(f)} · <b>{delta(f)}</b>
+      </div>
+      {f.interval && (
+        <div className="refinequote">
+          The feature is under-resolved even here ({rho}; the reading is validated from{" "}
+          {d.gateCells}): <b>quote {sf ? "the lower" : "the upper"} value</b>.
+        </div>
+      )}
+      <div className="refinequote">
+        Surface recovery (A1eq) · {rho} · box h {last.h.toFixed(3)} mm ·{" "}
+        {d.levels.length === 2 ? "refined twice" : "refined once"}
+        {d.gateFired && d.levels.length === 1 && " — the finer box could not run"}
+      </div>
+      <div className="refinequote">{facetLine}</div>
+    </div>
+  );
+}
+
 /** The right-click menu. Its only job is to be a confirmation step: taking the
  *  offer drops the displacement exaggeration to 0, and that is not something a
  *  stray right-click on the model should do. */
@@ -228,6 +289,8 @@ export function RefineCard() {
   const f = res?.fields.find((x) => x.kind === head) ?? null;
   const shell = res?.shell ?? null;
   const shellField = shell?.fields.find((x) => x.kind === head) ?? null;
+  const deep = res?.deep ?? null;
+  const deepField = deep?.fields.find((x) => x.kind === head) ?? null;
   // A surface reading voxelizes nothing, so the cell cap does not apply to it.
   const over = (r.plan?.overCap ?? false) && r.mode !== "surface";
   const left = Math.max(PAD, Math.min(r.card?.x ?? dockLeft(), window.innerWidth - W - PAD));
@@ -349,14 +412,14 @@ export function RefineCard() {
           disabled={r.busy || over || !r.plan}
           onClick={() => void s.runRefine()}
         >
-          {r.busy ? (r.mode === "surface" ? "Reading…" : "Refining…") : "Refine here"}
+          {r.busy ? (r.mode === "surface" ? "Reading…" : (r.stage ?? "Refining…")) : "Refine here"}
         </button>
       )}
 
       {r.error && <div className="refinebad">{r.error}</div>}
 
       {/* ---- the reading ---- */}
-      {res && (f || shellField) && (
+      {res && (f || shellField || deepField) && (
         <>
           {/* §27 dec. 14: a box whose driven faces disagree with the global
               leads with the fix, and its number is greyed as provisional. */}
@@ -400,7 +463,14 @@ export function RefineCard() {
               and when the mesh does not fully resolve the feature the card says
               outright which end to quote. F3 only ever biases downward, which
               is the unconservative direction. */}
-          {shellField
+          {deep?.nestError && (
+            <div className="refinewarn">
+              The feature needs a finer box than this one, and it could not run: {deep.nestError}
+            </div>
+          )}
+          {deepField
+            ? deepReading(deep!, deepField, res.diag?.faceOk ?? true)
+            : shellField
             ? shellReading(shellField, res.mode)
             : (() => {
                 const banded = f!.bound != null && f!.quality && f!.quality !== "resolved";
@@ -435,6 +505,25 @@ export function RefineCard() {
               the box was solved for. Show it UNDER the surface headline rather
               than beside it: two conventions with equal billing is how a reader
               ends up quoting whichever is larger. */}
+          {/* §28: the box's own cell extreme, labelled — it errs high where the
+              surface recovery errs low, which is what the interval is made of. */}
+          {deepField && f && (
+            <div className="refinerow small">
+              <label>Box cells read</label>
+              <b>
+                {value(f)}
+                {Number.isFinite(deepField.value) && Math.abs(deepField.value) > 1e-12 && (
+                  <>
+                    {" · "}
+                    {delta({
+                      deltaPct: ((f.value - deepField.value) / Math.abs(deepField.value)) * 100,
+                    })}{" "}
+                    vs the surface
+                  </>
+                )}
+              </b>
+            </div>
+          )}
           {shellField && f && (
             <div className="refinerow small">
               <label>Same box, cells</label>
@@ -476,7 +565,7 @@ export function RefineCard() {
               below the infill's own period — not the stress in any filament.
               Does not apply to a surface reading: that one is wall by
               assumption, which the shell block states outright. */}
-          {f && !f.inWall && !shellField && (
+          {f && !f.inWall && !shellField && !deepField && (
             <div className="refinewarn">
               The peak sits in <b>infill</b>, not in a wall: a homogenized value at a scale below
               the infill's period. Not a filament stress.
@@ -565,6 +654,16 @@ export function RefineCard() {
                 )}
               </>
             )}
+            {deep &&
+              deep.levels.map((l, i) => (
+                <div className="refinerow small" key={i}>
+                  <label>{i === 0 ? "Box" : "Nested box"}</label>
+                  <b className={l.faceOk ? "" : "bad"}>
+                    h {l.h.toFixed(3)} · {l.cells.toLocaleString()} cells ·{" "}
+                    {l.rhoCells === null ? "flat" : `${l.rhoCells.toFixed(1)} c/r`}
+                  </b>
+                </div>
+              ))}
             {res.solve && (
               <div className="refinerow small">
                 <label>Solve</label>

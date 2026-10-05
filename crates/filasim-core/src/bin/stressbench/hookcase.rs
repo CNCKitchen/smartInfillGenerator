@@ -37,10 +37,10 @@ use std::time::Instant;
 
 pub(crate) const E_STEEL: f64 = 200_000.0;
 pub(crate) const NU: f64 = 0.3;
-const FORCE: f64 = 100.0;
-const FIXED_ENT: u32 = 1787;
-const LOAD_ENT: u32 = 1826;
-const SCOPE_ENTS: [u32; 7] = [1823, 1752, 1822, 1741, 1801, 1742, 1802];
+pub(crate) const FORCE: f64 = 100.0;
+pub(crate) const FIXED_ENT: u32 = 1787;
+pub(crate) const LOAD_ENT: u32 = 1826;
+pub(crate) const SCOPE_ENTS: [u32; 7] = [1823, 1752, 1822, 1741, 1801, 1742, 1802];
 const WALL_ENTS: [u32; 3] = [1823, 1752, 1822];
 
 /// Ansys meshes from the PDF: label, element size at the scoped face (mm),
@@ -588,7 +588,7 @@ pub(crate) const OFFSETS: [(&str, [f64; 3]); 8] = [
     ("off126337", [0.125, 0.625, 0.375]),
 ];
 
-fn rotations() -> Vec<(&'static str, &'static str, [f64; 3], f64)> {
+pub(crate) fn rotations() -> Vec<(&'static str, &'static str, [f64; 3], f64)> {
     let n = (1.0f64 + 4.0 + 9.0).sqrt();
     vec![
         ("rz10", "Z 10 deg (in plane)", [0.0, 0.0, 1.0], 10.0),

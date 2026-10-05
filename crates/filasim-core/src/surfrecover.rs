@@ -692,6 +692,14 @@ impl<'a> Recovery<'a> {
     /// Each distinct (position, normal, free, face) corner is evaluated once;
     /// `None` where the fit has too little data.
     pub fn read(&self) -> Vec<[Option<Corner>; 3]> {
+        self.read_where(|_, _| true)
+    }
+
+    /// [`read`] for the corners `want(j, k)` selects only (corner `k` of
+    /// evaluated triangle `j`); every other corner comes back `None` unless it
+    /// is the same welded corner as a selected one. A selected corner reads
+    /// exactly what [`read`] would.
+    pub fn read_where(&self, want: impl Fn(usize, usize) -> bool) -> Vec<[Option<Corner>; 3]> {
         type Key = ([u64; 3], [u64; 3], bool, u32);
         let mut pts: Vec<(Key, [f64; 3], [f64; 3], bool, u32, bool)> = Vec::with_capacity(3 * self.eval_local.len());
         for &l in &self.eval_local {
@@ -714,8 +722,17 @@ impl<'a> Recovery<'a> {
             }
             slot[i] = uniq.len() - 1;
         }
+        let mut wanted = vec![false; uniq.len()];
+        for (i, &u) in slot.iter().enumerate() {
+            if want(i / 3, i % 3) {
+                wanted[u] = true;
+            }
+        }
         let mut vals: Vec<Option<Corner>> = vec![None; uniq.len()];
         crate::par::map_indexed(&mut vals, |u| {
+            if !wanted[u] {
+                return None;
+            }
             let q = &pts[uniq[u]];
             let basis = if q.5 { &self.quad } else { &self.cubic };
             self.eval_face(basis, q.1, q.2, q.3, q.4).map(|sigma| Corner { sigma, crease: q.5 })

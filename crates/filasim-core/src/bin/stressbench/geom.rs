@@ -283,6 +283,26 @@ impl Profile {
         }
         Self { pts, s }
     }
+    /// Cylinder radius `r` on [0, len] with a U-notch at x = xg: parallel
+    /// flanks 2·rg apart running `depth − rg` deep, closed by a semicircular
+    /// root of radius `rg` (root at r − depth). DESIGN §28.3's held-out part.
+    pub fn unotch(r: f64, rg: f64, depth: f64, xg: f64, len: f64) -> Self {
+        let rc = r - depth + rg;
+        let mut pts = vec![[0.0, r], [xg - rg, r], [xg - rg, rc]];
+        for i in 1..400 {
+            let a = 1.5 * PI - PI * i as f64 / 400.0;
+            pts.push([xg + rg * a.sin(), rc + rg * a.cos()]);
+        }
+        pts.push([xg + rg, rc]);
+        pts.push([xg + rg, r]);
+        pts.push([len, r]);
+        let mut s = vec![0.0];
+        for w in pts.windows(2) {
+            let d = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+            s.push(s.last().unwrap() + d);
+        }
+        Self { pts, s }
+    }
     /// Arc length of the closest profile point to (x, r).
     pub fn arclen(&self, x: f64, r: f64) -> f64 {
         let mut best = (f64::MAX, 0.0);

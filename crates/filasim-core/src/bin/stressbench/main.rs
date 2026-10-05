@@ -38,6 +38,7 @@ mod platecase;
 mod readers;
 mod reliability;
 mod render;
+mod s28;
 mod shaftcase;
 mod smooth;
 mod stage1;
@@ -225,6 +226,23 @@ fn main() {
                 }
                 write_out(&format!("port_{fam}.md"), &md);
             }
+        }
+        "s28" => {
+            // DESIGN §28.3: the pre-registered validation of the deep probe.
+            let fams: Vec<String> = arg_value(&args, "--fam").unwrap_or_else(|| "shafts,hook,t12,groove,unotch".into()).split(',').map(|x| x.to_string()).collect();
+            let hs: Vec<f64> = arg_value(&args, "--h").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_else(|| vec![0.5, 0.25]);
+            let keys: Vec<String> = arg_value(&args, "--keys").map(|v| v.split(',').map(|x| x.to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+            let levels: u32 = arg_value(&args, "--levels").and_then(|v| v.parse().ok()).unwrap_or(3);
+            let mut md = String::new();
+            s28::run(&mut rows, &mut md, &fams, &hs, &keys, levels);
+            write_out(&arg_value(&args, "--out").unwrap_or_else(|| "s28_validation.md".into()), &md);
+        }
+        "unotchref" => {
+            let levels: u32 = arg_value(&args, "--levels").and_then(|v| v.parse().ok()).unwrap_or(4);
+            let mut md = String::new();
+            s28::unotch_reference(&mut md, levels);
+            print!("{md}");
+            write_out("s28_unotch_ref.md", &md);
         }
         "s2gate" => {
             let mut md = String::new();
@@ -691,7 +709,7 @@ pub fn write_out(name: &str, md: &str) {
 
 /// The stepped-shaft cases by id: T7real (meshStep import of the repo STEP),
 /// T7syn (synthetic), T8r<r> (generated STEP through meshStep).
-fn shaft_case(cid: &str, nu: f64) -> Option<shaftcase::ShaftCase> {
+pub(crate) fn shaft_case(cid: &str, nu: f64) -> Option<shaftcase::ShaftCase> {
     use axiref::{Shaft, ShaftLoad};
     use shaftcase::ShaftCase;
     let cid = cid.to_string();

@@ -39,7 +39,7 @@ const S0: f64 = 10.0;
 /// Face ids: 0 root cap, 1 tip cap, 2 + i the side through poly[i]→poly[i+1].
 /// Long faces in strips of `seg` mm; caps fanned from the centroid and each
 /// fan triangle subdivided to edges ≤ `cap` (a fine traction mesh).
-fn bar(poly: &[[f64; 2]], seg: f64, cap: f64) -> Part {
+pub(crate) fn bar(poly: &[[f64; 2]], seg: f64, cap: f64) -> Part {
     let mut tris: Vec<[f32; 9]> = Vec::new();
     let mut face = Vec::new();
     let v3 = |x: f64, q: [f64; 2]| [x, q[0], q[1]];
@@ -91,12 +91,12 @@ fn bar(poly: &[[f64; 2]], seg: f64, cap: f64) -> Part {
     part
 }
 
-struct Section {
-    id: &'static str,
-    poly: Vec<[f64; 2]>,
+pub(crate) struct Section {
+    pub id: &'static str,
+    pub poly: Vec<[f64; 2]>,
 }
 
-fn sections() -> Vec<Section> {
+pub(crate) fn sections() -> Vec<Section> {
     let (b2, t2) = (5.0, 3.0);
     // Chamfer: normal 30° from the side face's (+y), like the hook's
     // (|n_z| = 0.5): Δz = 1.5 down the side, Δy = 1.5·tan 30° along the top.
@@ -120,7 +120,7 @@ fn sections() -> Vec<Section> {
 }
 
 /// σ_xx(y, z) of each load case (MPa); pure bending, zero resultant force.
-fn load_cases() -> Vec<(&'static str, [f64; 2])> {
+pub(crate) fn load_cases() -> Vec<(&'static str, [f64; 2])> {
     vec![("LC-A", [S0 / 5.0, 0.0]), ("LC-C", [S0 / 5.0, 0.25 * S0 / 3.0])]
 }
 
@@ -130,7 +130,7 @@ fn load_cases() -> Vec<(&'static str, [f64; 2])> {
 /// crawl). Statically equivalent to the pure moment; Saint-Venant restores
 /// the exact field within a section depth, and the graded window is ≥ 20 mm
 /// from the tip.
-fn tip_load(part: &Part, sigma: &dyn Fn([f64; 3]) -> f64, rot: &dyn Fn([f64; 3]) -> [f64; 3]) -> Vec<BcSpec> {
+pub(crate) fn tip_load(part: &Part, sigma: &dyn Fn([f64; 3]) -> f64, rot: &dyn Fn([f64; 3]) -> [f64; 3]) -> Vec<BcSpec> {
     let mut out = vec![BcSpec { kind: BcKind::Fixed, tris: (0..part.face.len() as u32).filter(|&i| part.face[i as usize] == 0).collect() }];
     let cap: Vec<(u32, f64, f64)> = (0..part.face.len())
         .filter(|&i| part.face[i] == 1)

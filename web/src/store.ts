@@ -17,6 +17,7 @@ import type {
   LoadedModelData,
   RefineMode,
   RefineOverlay,
+  RefineDeep,
   RefinePlan,
   RefineResult,
   RefineSurface,
@@ -28,9 +29,11 @@ import type {
 import {
   isStepName,
   looksLikeStep,
+  meshstepSupportsFaceOverrides,
   stepImporter,
   stepImportNotices,
   type AssemblyTreeNode,
+  type StepFaceOverride,
   type StepMeshPayload,
   type StepTessOpts,
 } from "./engine/StepImporter";
@@ -319,6 +322,9 @@ export interface RefineUi {
   resultId: string | null;
   field: string;
   busy: boolean;
+  /** What the running refinement is doing right now (§28: re-tessellating the
+   *  faces in the box, then solving), for the card's run button. */
+  stage: string | null;
   error: string | null;
 }
 
@@ -2292,6 +2298,9 @@ export function refineHeadline(
   const kind = refineHeadlineKind(field);
   const sh = result?.shell?.fields.find((x) => x.kind === kind);
   if (sh) return { value: sh.value, global: sh.global, deltaPct: sh.deltaPct, fromShell: true };
+  // §28: a Solid voxel box is headlined by A1eq.
+  const d = result?.deep?.fields.find((x) => x.kind === kind);
+  if (d) return { value: d.value, global: d.global, deltaPct: d.deltaPct, fromShell: false };
   const f = result?.fields.find((x) => x.kind === kind);
   if (f) return { value: f.value, global: f.global, deltaPct: f.deltaPct, fromShell: false };
   return null;
@@ -2311,8 +2320,64 @@ function widenToReported(
 ): [number, number] | null {
   const f = refineHeadline(result, field);
   if (!f || !Number.isFinite(f.value)) return range;
-  if (!range) return [f.value, f.value];
-  return [Math.min(range[0], f.value), Math.max(range[1], f.value)];
+  // §28 dec. 6: an under-resolved deep reading is an interval; the scale must
+  // hold both ends of what the card says to quote.
+  const iv = result?.deep?.fields.find((x) => x.kind === refineHeadlineKind(field))?.interval ?? null;
+  const lo = Math.min(f.value, iv ? iv[0] : f.value);
+  const hi = Math.max(f.value, iv ? iv[1] : f.value);
+  if (!range) return [lo, hi];
+  return [Math.min(range[0], lo), Math.max(range[1], hi)];
+}
+
+/** DESIGN §28 dec. 8–9: before a Solid voxel probe on a STEP import, have
+ *  meshStep re-tessellate the curved CAD faces the box touches so their facets
+ *  are no longer than the box cell, and hand that surface to the engine for
+ *  the box. Returns the card's facet note. Never throws: any failure leaves the
+ *  engine on the imported facets and says why. */
+async function prepareRefineSurface(
+  set: (p: Partial<AppState>) => void,
+  get: () => AppState,
+  r: RefineUi
+): Promise<NonNullable<RefineDeep["facets"]>> {
+  const si = get().stepInfo;
+  if (!si) return { skipped: "mesh import: there is no CAD surface to re-tessellate" };
+  if (!meshstepSupportsFaceOverrides(si.meshstepVersion)) {
+    return { skipped: `meshStep ${si.meshstepVersion} cannot re-tessellate single faces (needs 0.1.2)` };
+  }
+  if (assemblyCache) return { skipped: "multi-body STEP: per-face re-tessellation is not supported yet" };
+  try {
+    const t0 = performance.now();
+    const req = await engine.refineRetess(r.at, r.halfCells, r.tier, si.opts.normalDeviation, si.opts.maxEdge);
+    if (req.length === 0) return { faces: 0, triangles: 0, ms: 0 };
+    const bytes = await engine.stepSource();
+    if (!bytes) return { skipped: "the STEP source is not available in this session" };
+    const overrides: Record<number, StepFaceOverride> = {};
+    for (const o of req) {
+      const entity = si.faceEntityIds[o.face];
+      if (entity === undefined) continue;
+      overrides[entity] = { normalDeviation: o.normalDev, maxEdge: Math.min(o.maxEdge, si.opts.maxEdge) };
+    }
+    const now = get().refine;
+    if (now) set({ refine: { ...now, stage: `Re-tessellating ${req.length} CAD face${req.length === 1 ? "" : "s"}…` } });
+    const p = await stepImporter.import(bytes.buffer as ArrayBuffer, undefined, si.opts, undefined, overrides);
+    // The import's dense face ids follow first appearance, which a different
+    // tessellation can reorder: map through the entity ids to the ORIGINAL
+    // import's dense numbering, the one the engine's faces carry.
+    const denseOf = new Map<number, number>();
+    si.faceEntityIds.forEach((entity, dense) => denseOf.set(entity, dense));
+    const face = new Uint32Array(p.faceOfTri.length);
+    for (let t = 0; t < face.length; t++) {
+      const d = denseOf.get(p.faceEntityIds[p.faceOfTri[t]]);
+      if (d === undefined) return { skipped: "the re-tessellation produced a face the import does not have" };
+      face[t] = d;
+    }
+    const positions = isIdentityTransform(si.toWorld) ? p.positions : transformPoints(si.toWorld, p.positions);
+    const ntri = face.length;
+    await engine.setRefineSurface(positions, p.indices, face);
+    return { faces: req.length, triangles: ntri, ms: performance.now() - t0 };
+  } catch (err) {
+    return { skipped: `re-tessellation failed: ${err instanceof Error ? err.message : String(err)}` };
+  }
 }
 
 /** Re-price the box and redraw its outline. Free — no voxelization, no solve —
@@ -6289,6 +6354,7 @@ export const useStore = create<AppState>((set, get) => ({
         resultId: s.activeResultId,
         field: s.resultField,
         busy: false,
+        stage: null,
         error: null,
       },
     });
@@ -6375,6 +6441,13 @@ export const useStore = create<AppState>((set, get) => ({
             (r.mode === "both" ? ", then read on the CAD triangles" : ""))
     );
     try {
+      // §28: a Solid voxel probe reads the CAD surface, so on a STEP import the
+      // faces in the box are re-tessellated to the box cell first.
+      const deepRun = printed === null && r.mode === "voxel";
+      const facets = deepRun ? await prepareRefineSurface(set, get, r) : null;
+      const mid = get().refine;
+      if (!mid || mid.at !== r.at) return;
+      set({ refine: { ...mid, stage: deepRun ? "Solving the box…" : null } });
       const out = await engine.localRefine(
         r.at,
         r.halfCells,
@@ -6384,20 +6457,39 @@ export const useStore = create<AppState>((set, get) => ({
         r.mode,
         printed
       );
+      if (out.deep && facets) out.deep.facets = facets;
       // The user may have moved on while it solved.
       const now = get().refine;
       if (!now || now.at !== r.at) return;
-      const ov = await fetchRefineOverlay(r.field, r.surface);
+      // §28 dec. 3: a deep reading lives on the part SURFACE (A1eq corner
+      // values); the sub-grid hull carries the cell field, a different number.
+      const surface: RefineSurface = out.deep ? "stl" : r.surface;
+      const ov = await fetchRefineOverlay(r.field, surface);
       sceneEvents.onRefineHull?.(ov.data);
       set({
         refine: {
           ...now,
           busy: false,
+          stage: null,
           result: out,
           surface: ov.surface,
           range: widenToReported(ov.range, out, r.field),
         },
       });
+      if (out.deep) {
+        const d = out.deep;
+        const last = d.levels[d.levels.length - 1];
+        const rho = last.rhoCells === null ? "flat" : `${last.rhoCells.toFixed(1)} cells/radius`;
+        const fc = d.facets;
+        appendLog(
+          set,
+          `  deep probe (A1eq): ${d.levels.length === 2 ? "gate fired, nested box h " + last.h.toFixed(4) : "one box"}, ${rho}` +
+            (d.resolved ? "" : " — UNDER-RESOLVED, quote the interval") +
+            (d.nestError ? `; nested box refused: ${d.nestError}` : "") +
+            `; surface ${d.surface}` +
+            (fc && "skipped" in fc ? ` (${fc.skipped})` : fc && fc.faces > 0 ? ` (${fc.faces} faces, ${fc.triangles.toLocaleString()} tris, ${(fc.ms / 1000).toFixed(1)} s)` : "")
+        );
+      }
       const f = refineHeadline(out, r.field);
       const solveLine = out.solve && out.diag
         ? `${out.solve.iterations} iterations, driver slip ${(100 * out.diag.driverSlip).toFixed(3)} %, ` +
@@ -6421,7 +6513,7 @@ export const useStore = create<AppState>((set, get) => ({
     } catch (err) {
       const now = get().refine;
       const msg = err instanceof Error ? err.message : String(err);
-      if (now) set({ refine: { ...now, busy: false, error: msg } });
+      if (now) set({ refine: { ...now, busy: false, stage: null, error: msg } });
       appendLog(set, `  local refinement failed: ${msg}`);
     }
   },

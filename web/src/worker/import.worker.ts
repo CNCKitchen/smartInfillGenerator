@@ -20,11 +20,11 @@ import { decodeStepMesh } from "../engine/stepMeshCache.ts";
 import type { StepImportRequest, StepImportWorkerMessage } from "../engine/StepImporter";
 
 self.onmessage = async (ev: MessageEvent<StepImportRequest>) => {
-  const { id, bytes, opts, cached } = ev.data;
+  const { id, bytes, opts, cached, faceOverrides } = ev.data;
   const post = (msg: StepImportWorkerMessage, transfer: Transferable[] = []) =>
     (self as unknown as Worker).postMessage(msg, transfer);
   try {
-    if (cached) {
+    if (cached && !faceOverrides) {
       try {
         const payload = decodeStepMesh(cached);
         const sha256 = await stepSha256(bytes);
@@ -65,7 +65,7 @@ self.onmessage = async (ev: MessageEvent<StepImportRequest>) => {
         post({ id, progress: true, phase: p.phase, done: p.done, total: p.total });
       }
     };
-    const payload = await convertStepBytes(bytes, opts, onProgress);
+    const payload = await convertStepBytes(bytes, opts, onProgress, faceOverrides);
     post({ id, ok: true, payload }, [
       payload.positions.buffer,
       payload.indices.buffer,

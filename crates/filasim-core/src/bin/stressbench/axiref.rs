@@ -295,6 +295,175 @@ impl Groove {
     }
 }
 
+/// A notched axisymmetric part the groove ladder can run on.
+pub trait AxiPart {
+    fn mesh(&self, level: u32) -> Mesh2;
+    fn profile(&self) -> crate::geom::Profile;
+    /// Radius of the loaded end face.
+    fn r_load(&self) -> f64;
+}
+
+impl AxiPart for Groove {
+    fn mesh(&self, level: u32) -> Mesh2 {
+        Groove::mesh(self, level)
+    }
+    fn profile(&self) -> crate::geom::Profile {
+        Groove::profile(self)
+    }
+    fn r_load(&self) -> f64 {
+        self.r
+    }
+}
+
+/// **U-notch** (DESIGN §28.3's held-out part): shaft radius `r`, a notch at
+/// z = `zg` with parallel flanks 2·`rg` apart and a semicircular root of
+/// radius `rg`, `depth` deep (root at r − depth). Same layout as [`Groove`]
+/// with the polar ring centred `depth − rg` below the surface, plus flank
+/// strips (S1/S2 above, S3/S4 below) and the end blocks U2/L2 between the
+/// ring's box and the outer surface. "groove" tags the whole notch surface
+/// (root arc AND flanks): the reference peak is sought over all of it.
+pub struct UNotch {
+    pub r: f64,
+    pub rg: f64,
+    pub depth: f64,
+    pub zg: f64,
+    pub len: f64,
+}
+
+impl UNotch {
+    pub fn mesh(&self, level: u32) -> Mesh2 {
+        let UNotch { r, rg, depth, zg, len } = *self;
+        let rc = r - depth + rg;
+        let (ro, w) = (2.0 * rg, 4.0 * rg);
+        assert!(w < rc && depth > rg && zg - w > 0.0 && zg + w < len, "U-notch does not fit the block layout");
+        let na = 3usize;
+        let nrad = 3usize;
+        let nt = 3usize;
+        let ncore = 3usize;
+        let nz = 8usize;
+        // Flank elements over depth − rg, graded from the root junction.
+        let nfl = ((depth - rg) / rg * 2.0).ceil().max(3.0) as usize;
+        let c = [rc, zg];
+        let arc_h = 0.25 * PI * rg / na as f64;
+        let outer_h = 0.25 * PI * ro / na as f64;
+        let box_h = w / na as f64;
+        let pol = |rad: f64, deg: f64| -> P2 { [c[0] + rad * deg.to_radians().cos(), c[1] + rad * deg.to_radians().sin()] };
+
+        let mut m = BlockMesher::new();
+        let gp: [P2; 5] = std::array::from_fn(|k| pol(rg, 90.0 + 45.0 * k as f64));
+        let ap: [P2; 5] = std::array::from_fn(|k| pol(ro, 90.0 + 45.0 * k as f64));
+        let g = gp.map(|p| m.vert(p));
+        let a = ap.map(|p| m.vert(p));
+        let (pbt, pbtl, pbml, pbbl, pbb) = ([rc, zg + w], [rc - w, zg + w], [rc - w, zg], [rc - w, zg - w], [rc, zg - w]);
+        let (po0, po23, po25, po27, po50) = ([0.0, 0.0], [0.0, zg - w], [0.0, zg], [0.0, zg + w], [0.0, len]);
+        let (pl4, pl6, pt4, pt6) = ([rc - w, 0.0], [rc, 0.0], [rc - w, len], [rc, len]);
+        let (pmt, pst, pbT, ptR) = ([r, zg + rg], [r, zg + ro], [r, zg + w], [r, len]);
+        let (pmb, psb, pbB, plR) = ([r, zg - rg], [r, zg - ro], [r, zg - w], [r, 0.0]);
+        let [bt, btl, bml, bbl, bb, o0, o23, o25, o27, o50, l4, l6, t4, t6] =
+            [pbt, pbtl, pbml, pbbl, pbb, po0, po23, po25, po27, po50, pl4, pl6, pt4, pt6].map(|p| m.vert(p));
+        let [mt, st, b_t, t_r, mb, sb, b_b, l_r] = [pmt, pst, pbT, ptR, pmb, psb, pbB, plR].map(|p| m.vert(p));
+
+        let first = |a: P2, b: P2, n: usize, size: f64| {
+            let l = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+            graded_line(a, b, 1.0 / ratio_for_last(l, n, size))
+        };
+        let last = |a: P2, b: P2, n: usize, size: f64| {
+            let l = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+            graded_line(a, b, ratio_for_last(l, n, size))
+        };
+
+        let ga: [usize; 4] = std::array::from_fn(|k| {
+            let (t0, t1) = ((90.0 + 45.0 * k as f64).to_radians(), (135.0 + 45.0 * k as f64).to_radians());
+            m.edge(g[k], g[k + 1], na, "groove", arc(c, rg, t0, t1))
+        });
+        let oa: [usize; 4] = std::array::from_fn(|k| {
+            let (t0, t1) = ((90.0 + 45.0 * k as f64).to_radians(), (135.0 + 45.0 * k as f64).to_radians());
+            m.edge(a[k], a[k + 1], na, "int", arc(c, ro, t0, t1))
+        });
+        // All five rays are interior here: the 90°/270° ones face the strips.
+        let ray: [usize; 5] = std::array::from_fn(|k| m.edge(g[k], a[k], nrad, "int", first(gp[k], ap[k], nrad, arc_h)));
+        let s_top = m.edge(a[0], bt, nt, "int", first(ap[0], pbt, nt, outer_h));
+        let d135 = m.edge(a[1], btl, nt, "int", first(ap[1], pbtl, nt, outer_h));
+        let d180 = m.edge(a[2], bml, nt, "int", first(ap[2], pbml, nt, outer_h));
+        let d225 = m.edge(a[3], bbl, nt, "int", first(ap[3], pbbl, nt, outer_h));
+        let s_bot = m.edge(a[4], bb, nt, "int", first(ap[4], pbb, nt, outer_h));
+        let e_bt = m.edge(btl, bt, na, "int", line(pbtl, pbt));
+        let e_blu = m.edge(bml, btl, na, "int", line(pbml, pbtl));
+        let e_bll = m.edge(bbl, bml, na, "int", line(pbbl, pbml));
+        let e_bb = m.edge(bbl, bb, na, "int", line(pbbl, pbb));
+        let k23 = m.edge(o23, bbl, ncore, "int", last(po23, pbbl, ncore, box_h));
+        let k25 = m.edge(o25, bml, ncore, "int", last(po25, pbml, ncore, box_h));
+        let k27 = m.edge(o27, btl, ncore, "int", last(po27, pbtl, ncore, box_h));
+        let ax_l = m.edge(o23, o25, na, "axis", line(po23, po25));
+        let ax_u = m.edge(o25, o27, na, "axis", line(po25, po27));
+        let ax_top = m.edge(o27, o50, nz, "axis", first(po27, po50, nz, box_h));
+        let u4 = m.edge(btl, t4, nz, "int", first(pbtl, pt4, nz, box_h));
+        let u6 = m.edge(bt, t6, nz, "int", first(pbt, pt6, nz, box_h));
+        let ld_c = m.edge(o50, t4, ncore, "load", last(po50, pt4, ncore, box_h));
+        let ld_o = m.edge(t4, t6, na, "load", line(pt4, pt6));
+        let ax_bot = m.edge(o0, o23, nz, "axis", last(po0, po23, nz, box_h));
+        let l4e = m.edge(l4, bbl, nz, "int", last(pl4, pbbl, nz, box_h));
+        let l6e = m.edge(l6, bb, nz, "int", last(pl6, pbb, nz, box_h));
+        let fx_c = m.edge(o0, l4, ncore, "fixed", last(po0, pl4, ncore, box_h));
+        let fx_o = m.edge(l4, l6, na, "fixed", line(pl4, pl6));
+        // Flanks (notch surface) and the strips / end blocks beside them.
+        let flank_t = m.edge(g[0], mt, nfl, "groove", first(gp[0], pmt, nfl, arc_h));
+        let h_s1 = m.edge(a[0], st, nfl, "int", first(ap[0], pst, nfl, arc_h));
+        let e_s1o = m.edge(mt, st, nrad, "free", first(pmt, pst, nrad, arc_h));
+        let e_s2b = m.edge(bt, b_t, nfl, "int", first(pbt, pbT, nfl, arc_h));
+        let e_s2o = m.edge(st, b_t, nt, "free", first(pst, pbT, nt, outer_h));
+        let u8 = m.edge(b_t, t_r, nz, "free", first(pbT, ptR, nz, box_h));
+        let ld_2 = m.edge(t6, t_r, nfl, "load", line(pt6, ptR));
+        let flank_b = m.edge(g[4], mb, nfl, "groove", first(gp[4], pmb, nfl, arc_h));
+        let h_s3 = m.edge(a[4], sb, nfl, "int", first(ap[4], psb, nfl, arc_h));
+        let e_s3o = m.edge(mb, sb, nrad, "free", first(pmb, psb, nrad, arc_h));
+        let e_s4b = m.edge(bb, b_b, nfl, "int", first(pbb, pbB, nfl, arc_h));
+        let e_s4o = m.edge(b_b, sb, nt, "free", last(pbB, psb, nt, outer_h));
+        let l8 = m.edge(l_r, b_b, nz, "free", last(plR, pbB, nz, box_h));
+        let fx_2 = m.edge(l6, l_r, nfl, "fixed", line(pl6, plR));
+
+        let f = |e: usize| (e, false);
+        let rv = |e: usize| (e, true);
+        for k in 0..4 {
+            m.block(f(ray[k]), f(oa[k]), f(ray[k + 1]), f(ga[k]));
+        }
+        m.block(f(oa[0]), f(d135), rv(e_bt), f(s_top)); // T1
+        m.block(f(oa[1]), f(d180), rv(e_blu), f(d135)); // T2
+        m.block(f(oa[2]), f(d225), rv(e_bll), f(d180)); // T3
+        m.block(f(oa[3]), f(s_bot), f(e_bb), f(d225)); // T4
+        m.block(f(k25), f(e_blu), f(k27), f(ax_u)); // K2
+        m.block(f(k23), f(e_bll), f(k25), f(ax_l)); // K1
+        m.block(f(k27), f(u4), f(ld_c), f(ax_top)); // Uc
+        m.block(f(e_bt), f(u6), f(ld_o), f(u4)); // Uo
+        m.block(f(fx_c), f(l4e), f(k23), f(ax_bot)); // Lc
+        m.block(f(fx_o), f(l6e), f(e_bb), f(l4e)); // Lo
+        // Strips and end blocks, all counter-clockwise in (r, z).
+        m.block(f(flank_t), f(e_s1o), f(h_s1), f(ray[0])); // S1: g0, mt, st, a0
+        m.block(f(h_s1), f(e_s2o), f(e_s2b), f(s_top)); // S2: a0, st, bT, bt
+        m.block(f(e_s2b), f(u8), f(ld_2), f(u6)); // U2: bt, bT, tR, t6
+        m.block(f(ray[4]), f(h_s3), f(e_s3o), f(flank_b)); // S3: g4, a4, sb, mb
+        m.block(f(e_s4b), f(e_s4o), f(h_s3), rv(s_bot)); // S4: bb, bB, sb, a4
+        m.block(f(fx_2), f(l8), f(e_s4b), f(l6e)); // L2: l6, lR, bB, bb
+        m.build(level)
+    }
+
+    pub fn profile(&self) -> crate::geom::Profile {
+        crate::geom::Profile::unotch(self.r, self.rg, self.depth, self.zg, self.len)
+    }
+}
+
+impl AxiPart for UNotch {
+    fn mesh(&self, level: u32) -> Mesh2 {
+        UNotch::mesh(self, level)
+    }
+    fn profile(&self) -> crate::geom::Profile {
+        UNotch::profile(self)
+    }
+    fn r_load(&self) -> f64 {
+        self.r
+    }
+}
+
 /// One rung on any of the reference meshes: the load acts on "load" (end
 /// face radius `r_load`), the peak is sought over sides tagged `peak_tag`.
 fn solve_rung(mesh: &Mesh2, level: u32, r_load: f64, load: ShaftLoad, e: f64, nu: f64, peak_tag: &str) -> (Rung, crate::fem2d::AxiSolution) {
@@ -332,12 +501,12 @@ pub struct GrooveRef {
     pub probes: Vec<(P2, [f64; 3])>,
 }
 
-pub fn groove_ladder(gr: &Groove, load: ShaftLoad, e: f64, nu: f64, max_level: u32, probes: &[P2]) -> GrooveRef {
+pub fn groove_ladder<G: AxiPart>(gr: &G, load: ShaftLoad, e: f64, nu: f64, max_level: u32, probes: &[P2]) -> GrooveRef {
     let mut rungs = Vec::new();
     let mut fin = None;
     for l in 0..=max_level {
         let mesh = gr.mesh(l);
-        let (rung, sol) = solve_rung(&mesh, l, gr.r, load, e, nu, "groove");
+        let (rung, sol) = solve_rung(&mesh, l, gr.r_load(), load, e, nu, "groove");
         rungs.push(rung);
         if l == max_level {
             fin = Some((mesh, sol));
@@ -347,7 +516,7 @@ pub fn groove_ladder(gr: &Groove, load: ShaftLoad, e: f64, nu: f64, max_level: u
     let k = rungs.len();
     let rs1 = richardson(rungs[k - 1].s1, rungs[k - 2].s1, rungs[k - 3].s1, 2.0);
     let rvm = richardson(rungs[k - 1].seqv, rungs[k - 2].seqv, rungs[k - 3].seqv, 2.0);
-    let r_load = gr.r;
+    let r_load = gr.r_load();
     let trac = move |tag: &'static str, p: P2| -> Option<[f64; 3]> { (tag == "load").then(|| load.traction(r_load, p)) };
     let prob = AxiProblem { mesh: &mesh, e, nu, harm: load.harmonic(), fixed_tags: &["fixed"], zsym_tags: &[], axis_tag: "axis", traction: &trac };
     let surf = surface_of(&prob, &sol, &gr.profile(), &["free", "groove"]);
