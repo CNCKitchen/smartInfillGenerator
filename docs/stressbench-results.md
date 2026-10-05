@@ -12,6 +12,13 @@ decision (§10.9).** Stage 1 in one line: A1 as specified fails, the amended A1u
 equilibrated) is the best reader from ≈ 4 cells per feature radius, and **the shipping §27 box read
 with A1u puts every fillet within ±4.6 % (18/18 load cases) from print-resolution drivers**: B5's
 gate met without Q2.
+**Addendum (2026-10-05, §11): Stefan's Ansys hook study.** The model matches Ansys (stiffness within
+±1.5 %). At this gently curved, chamfered hot spot the error at print resolution is grid-placement
+noise of ±3–5 % that lives in the solved field. The default display reads −2 … −6 % on average
+(worst −11 %). The §27 box read with the shell reader is the only placement-proof configuration
+(−2.3 … +2.8 % over 30 runs). A1u over-reads +5 % in the box at chamfer creases, and the probe
+card's raw-cell headline reads +3 … +47 %. The Stage-2 recommendation needs the amendment in
+§11.7; STOP stands.
 No production solver/optimizer code was changed (`git diff master -- crates/filasim-core/src
 crates/filasim-wasm web` touches only `src/bin/`: the new `stressbench` binary and the
 `solvebench --mem` flag). `regbench --check`: PASS (see §7 for a pre-existing baseline drift).
@@ -33,6 +40,11 @@ $S determinism --save $B
 $S reliability target/stressbench-geom/abc --save $B
 # Stage 1 (A1 / A1u / A1h / A3 are readers in every runner above)
 $S s1box T7real T7syn T8r0.5 T8r1 T8r2 --save $B   # §27 box + A1u
+# §11: Stefan's Ansys hook study (von Mises; needs target/stressbench-geom/hook.bin/.faces)
+$S hookansys --save $B                             # ladder 1…0.18, box, placement at 0.5 / 0.25
+$S hookansys --h 1.0,0.7,0.35 --box "" --place 1.0,0.7,0.35 --out hook_ansys_place_coarse.md --save $B
+$S hookboxplace --h 0.5,0.25 --save $B             # §27 box over 15 placements
+$S hookcrease                                      # A1u at the chamfer crease
 STRESSBENCH_THREADS=1 $S a1cost --save $B          # single-thread A1u cost
 $S a1sweep 1; $S a1sweep 2; $S a1audit; $S a1exact  # A1 tuning and diagnostics
 $S a1u; $S a1shaft T8r2 --lc tension --h 0.8,0.4,0.2   # A1u tuning (T1 + T8 r/d 0.2)
@@ -53,8 +65,9 @@ T1, T3, T4, T5, T6, T9, T10, T11 are synthetic triangle meshes with CAD-face ids
 an analytic-volume guard (an inside-out face aborts the run; it caught two of my own builders).
 
 Conventions: **signed** error in % of the reference (negative = under-read = the unsafe sign); σ₁
-unless stated (handbook Kt are principal stresses); E = 2400 MPa (stress is E-free); ν stated per
-table and always equal to the reference's ν.
+unless stated (handbook Kt are principal stresses; §11 reads von Mises, through the same readers in
+their `Fields::new_vm` mode); E = 2400 MPa (stress is E-free; §11 uses steel, 200 GPa, for its
+displacement check); ν stated per table and always equal to the reference's ν.
 
 ### The readers (one solve, many readers)
 
@@ -733,3 +746,213 @@ Recommendation, for Stefan's decision:
 
 **STOP.** No Stage-2 work, no production change and no §28 proposal until decided.
 
+
+## 11. Stefan's Ansys hook study (2026-10-05)
+
+**What was asked:** recreate Stefan's Ansys convergence study of the sample hook
+(`20261005_Convergence.pdf`), run today's readers and the Stage-1 ones on it, do a mesh-convergence
+study, then move and rotate the part to see how much the placement matters. Raw tables:
+`docs/stressbench-out/hook_ansys.md` (ladder, box, placement at h = 0.5 / 0.25),
+`hook_ansys_place_coarse.md` (placement at h = 1 / 0.7 / 0.35), `hook_ansys_boxplace.md` (§27 box
+over placements), `hook_ansys_crease.md` (crease diagnostic). Runner: `hookcase.rs`.
+
+### 11.1 Set-up
+
+* **Geometry:** `CNCKTestHook.step` (the same B-rep as `hook5 v3.step`; the two files differ only in
+  the header name and timestamp) through the app's own meshStep path (`hook.bin`, 21 838 triangles;
+  the app's working mesh has 22 472).
+* **Material:** structural steel, E = 200 GPa, ν = 0.3 (the Ansys default). Stress is E-free; E
+  matters only for the displacement check.
+* **BCs:** Fixed Support on STEP entity 1787 (40.000 mm², the flat top face of the hole); 100 N −Y
+  Force on entity 1826 (3.1531 mm², the throat bottom). Both areas match the PDF to every printed
+  digit. These are the sample model's canned BC faces.
+* **Scored result** = Ansys "Equivalent Stress 2": the max **von Mises** over the throat's left
+  wall. That is the vertical faces 1823 + 1752/1822 (split at z = 4.5) plus their four chamfers
+  (1741/1801, 1742/1802). The scope is read off the PDF's face-on view (page 24): a strip ≈ 21 mm
+  long, which is 8.7 mm (1823) + 12.5 mm (1752/1822). Every reader reports von Mises here
+  (`Fields::new_vm`). The σ₁ readers used everywhere else are untouched: the T7 box bench re-runs
+  bit-identically, images included.
+* **Reference:** Richardson through Ansys's three tet meshes, which differ only in the element size
+  at the face (1.5 / 0.8 / 0.4 mm → 11.388 / 11.487 / 11.530 MPa). That gives **11.556 MPa**,
+  p = 1.42, ±0.28 %. On this reference Ansys's own meshes read −7.9 % (default 4 mm tets),
+  −1.9 % (1 mm hex), −1.5 % (1.5 mm tets), −0.6 % and −0.2 % (0.8 / 0.4 mm local). Displacement
+  references are the finest Ansys mesh: max |u| 0.0075299 mm, min u_y −0.0071488 mm.
+* **The hot spot is a gentle bending peak, not a fillet.** It sits at the wall's apex (the thinnest
+  section, s ≈ 10.7–11.4 mm along the 21.3 mm wall), on or next to the chamfer crease at
+  z = 2 / 7. Ansys's Max marker sits on that crease too. The wall's plan-view radius is ≈ 13 mm,
+  which is 26–52 cells at the app's presets: by the Stage-1 cells-per-radius law every modern
+  reader should be within a few per cent here.
+* **"Moving" the part.** `VoxelGrid::voxelize` centres the grid on the part's bounding box in X/Y
+  and snaps Z to the part's bottom, so **translating the part in the app changes nothing**. What a
+  move *could* change is where the grid planes fall relative to the part, which is tested directly
+  as sub-cell grid offsets (8 per h). Rotations (7 per h: 10 / 22.5 / 45° in plane, stood on edge,
+  30° and 45° tilts, 37° oblique) re-voxelize the rotated part with the app's rule and rotate the
+  force with it. At every placement-arm h the app's own grid coincides with offset (0, 0, 0)
+  (35 / 70 / 9 mm are whole multiples of h).
+* **App presets on this part** (`pick_voxel_size`, 12 785 mm³ solid): preview (default, 100 k
+  cells) h ≈ 0.40–0.50, normal (300 k) ≈ 0.35–0.40, fine (1 M) ≈ 0.24–0.27, depending on the
+  wall snap.
+
+### 11.2 Ladder at the app's grid placement
+
+Peak von Mises on the scoped faces, signed error vs 11.556 MPa (%). `|u|` = error of Ansys's max
+total deformation.
+
+| h (mm) | app preset | solid cells | \|u\| % | painted (default display) | nearest (smoothing off) | shellS (surface chip) | A1u | A1h | cells (raw) | mapT | shell (flat) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1.0 | | 13 k | −0.6 | −17.0 | −7.2 | +5.1 | −3.9 | +5.1 | −7.2 | −17.3 | +12.8 |
+| 0.7 | | 39 k | −1.5 | −8.5 | −0.9 | −0.5 | −3.0 | −0.5 | +7.1 | −8.8 | −0.4 |
+| 0.5 | preview | 105 k | +0.9 | −4.4 | +10.9 | −1.8 | −0.3 | −1.8 | +10.9 | −5.2 | −0.5 |
+| 0.35 | normal | 307 k | +0.5 | +4.0 | +9.6 | +5.4 | +6.0 | +6.0 | +15.4 | +1.6 | +7.7 |
+| 0.25 | fine | 829 k | +0.6 | −4.0 | −0.4 | −2.4 | +0.2 | −1.9 | −0.1 | −4.2 | +0.4 |
+| 0.18 | | 2.2 M | +0.6 | +3.6 | +26.0 | −0.7 | +3.5 | −0.6 | +26.0 | +1.5 | +3.1 |
+
+* **The global stiffness matches Ansys.** Max |u| is within ±1.5 % from h = 1 mm down, and min u_y
+  tracks it. The BC mapping (Fixed on a face → voxel nodes, Force → nodes) is equivalent to
+  Ansys's.
+* **No reader converges monotonically**, so Richardson through the three finest rungs is
+  undefined for every reader except mapF3. painted reads −4.4 / +4.0 / −4.0 / +3.6 % at
+  h = 0.5 / 0.35 / 0.25 / 0.18, and A1u reads −0.3 / +6.0 / +0.2 / +3.5 %. §11.3 explains why;
+  §11.4 measures it.
+* Raw cut-cell values (`cells`, and `nearest`, the display with smoothing off) are erratic,
+  −7 … +26 %, and get *worse* with refinement: sliver cells.
+
+![h = 0.5 (preview)](stressbench-img/HA_ladder_h0.5.png)
+
+![h = 0.35 (normal)](stressbench-img/HA_ladder_h0.35.png)
+
+![h = 0.25 (fine)](stressbench-img/HA_ladder_h0.25.png)
+
+### 11.3 Why the ladder is not monotone: a grid-aligned wall
+
+Over s ≈ 9.5–12.5 mm, exactly where the bending peak is, the wall normal stays within ±9° of +x.
+The wall's x varies by only 0.14 mm there (apex x = 10.658 mm). The outer cut-cell layer is
+therefore a 3 mm long terrace of cells whose fill fraction is set by where the grid plane falls:
+32 % at h = 0.5, 45 % at 0.35, 63 % at 0.25 and 49 % at 0.18 (the 0.18 grid is centred with 0.05 mm of slack). The h = 0.35 image shows the result
+as a thin hot line straight across the face at the apex, in **every** reader, A1u included. It is
+in the solved displacement field, so no read-back can remove it. A sub-cell shift of the grid, or a
+small rotation, moves the terrace's fill fraction and with it the peak. This is a different
+mechanism from the fillet deficit of §2–§10: there the feature was under-resolved, here it is
+resolved 26–52 times over and the error is staircase phase.
+
+### 11.4 Placement: grid offsets and rotations (15 placements per h)
+
+Each cell is mean [min … max] of the signed error (%) over 15 placements (8 sub-cell grid offsets
+plus 7 rotations). The app's own grid is the offset (0, 0, 0) row. Full per-placement tables are in
+`hook_ansys.md` and `hook_ansys_place_coarse.md`.
+
+| h (mm) | max \|u\| | painted (default) | nearest (smoothing off) | shellS (surface chip) | A1u | A1h |
+|---|---|---|---|---|---|---|
+| 1.0 | −1.2 [−4.1 … +0.9] | −16.0 [−23.7 … −8.1] | −6.8 [−15.2 … +2.7] | +2.3 [−5.3 … +11.6] | +0.5 [−3.9 … +6.8] | +2.5 [−4.8 … +11.6] |
+| 0.7 | −0.3 [−1.8 … +1.8] | −9.5 [−13.4 … −3.6] | −1.2 [−11.7 … +10.0] | +1.0 [−4.6 … +9.1] | +0.3 [−4.4 … +6.8] | +1.1 [−4.8 … +8.4] |
+| 0.5 (preview) | +0.1 [−1.4 … +1.9] | −5.7 [−10.7 … −0.2] | +3.9 [−7.8 … +11.0] | +0.5 [−4.0 … +8.5] | +1.3 [−2.5 … +8.8] | +0.3 [−3.1 … +8.5] |
+| 0.35 (normal) | +0.3 [−0.4 … +1.0] | −1.9 [−7.2 … +4.5] | +4.0 [−6.5 … +15.4] | +2.1 [−1.9 … +5.4] | +3.0 [−0.7 … +6.1] | +2.6 [−0.9 … +6.1] |
+| 0.25 (fine) | +0.6 [−0.1 … +1.5] | −2.9 [−7.0 … +0.9] | +1.9 [−1.2 … +11.4] | +0.8 [−2.4 … +5.5] | +2.0 [+0.2 … +6.3] | +0.3 [−2.0 … +4.7] |
+
+Standard deviation over the placements (points): painted 4.1 / 2.6 / 3.3 / 4.5 / 2.2, shellS
+5.4 / 4.1 / 3.3 / 2.6 / 2.5, A1u 3.2 / 3.5 / 3.2 / 2.4 / 1.9 (h = 1 → 0.25).
+
+* **Placement moves every reader by 6–12 points at the app's presets.** Translating the part in
+  the app changes nothing. A sub-cell grid offset or a rotation does change the answer, because it
+  moves the terrace of §11.3. The worst placements are in-plane rotations (h = 0.5: painted −10.7 %
+  at 22.5°, A1u / shellS +8.8 / +8.5 % at 45°). Out-of-plane tilts stay inside the offset scatter.
+  Stiffness does not care: max |u| stays within ±1.5 % at every placement from h = 0.5 down.
+* **The convergence is in the mean, not in any one run.** painted's mean climbs from below,
+  −16.0 → −9.5 → −5.7 → −1.9 → −2.9 %; its range shrinks only from 15.6 to 7.9 points. One mesh
+  is not evidence (§0), and on this part one grid placement is not either.
+* **painted, today's default display, is on the unsafe side at almost every placement:** mean −6 /
+  −2 / −3 % and worst −11 / −7 / −7 % at preview / normal / fine. For scale, Ansys's own default
+  mesh reads −7.9 %.
+* **shellS and A1u are centred on the reference.** Their means are +0.5 … +3 %, slightly high from
+  max-over-noise, with a 2–3.5-point std. A1u has the tighter spread at the fine preset and never
+  reads low there (min +0.2 %). Neither removes the scatter: it is in the displacement field.
+* `nearest` (smoothing off) and raw `cells` are erratic (−15 … +26 %) at every h.
+
+### 11.5 The §27 box (shipping probe: refine 4, ±8 cells, clicked at the painted hot spot)
+
+**At the app's grid placement** (`hook_ansys.md`; the click is the painted max):
+
+| driver h | box h | cells (= probe card headline) | painted | mapT | shell | shellS | A1u |
+|---|---|---|---|---|---|---|---|
+| 0.5 | 0.125 | +20.1 | +0.2 | −0.5 | +3.9 | −1.5 | +5.2 |
+| 0.35 | 0.0875 | +14.1 | +5.7 | +5.7 | +1.6 | −1.1 | +6.1 |
+| 0.25 | 0.0625 | +15.6 | +1.5 | +1.4 | +0.1 | −1.6 | +4.6 |
+
+**Over the 15 placements** (`hook_ansys_boxplace.md`; each box clicked at that placement's own
+painted max), mean [min … max] (std):
+
+| box reader | driver 0.5 (preview) | driver 0.25 (fine) |
+|---|---|---|
+| global painted, for scale | −5.7 [−10.7 … −0.2] (3.3) | −2.9 [−7.0 … +0.9] (2.2) |
+| cells = **the probe card's headline** | +15.6 [+3.2 … +23.2] (6.6) | +16.9 [+6.3 … **+47.2**] (9.1) |
+| painted | +0.1 [−3.0 … +5.9] (2.0) | +2.9 [−2.1 … +9.1] (2.6) |
+| mapT | −0.7 [−5.9 … +5.8] (2.4) | +2.3 [−3.9 … +8.6] (2.7) |
+| shell (flat) | +2.9 [−1.3 … +6.5] (1.7) | **+0.3 [−0.1 … +0.8] (0.3)** |
+| shellS | **−1.0 [−2.3 … +2.8] (1.3)** | **−1.0 [−1.7 … +0.4] (0.7)** |
+| A1u | +5.0 [+0.9 … +11.1] (2.1) | +4.8 [+2.2 … +8.4] (2.0) |
+
+* **The box removes the placement scatter for the shell readers.** shellS in the box stays within
+  −2.3 … +2.8 % over all 30 placement × driver runs. The flat shell stays within −0.1 … +0.8 % from
+  the fine driver. The box costs 0.5–1 s.
+* **The probe card's headline is the worst number in this study.** Raw scored-cell max reads
+  +3 … +47 %; the +47 % is a sliver cell at a 10° rotation. This is what a user who right-clicks
+  the hot spot sees today on this part.
+* **A1u in the box reads +5 % high on average**, at the chamfer crease (§11.6).
+* **This reverses the Stage-1 ranking.** On the shaft fillets of §10.6 the same box read
+  A1u+tavg within −3.4 … +4.6 %, shellS −11.9 … +14.4 % and the flat shell −2.5 … +16.1 %. No
+  box reader passes both part families yet.
+
+![box, driver 0.5](stressbench-img/HA_box_hc0.5.png)
+
+### 11.6 A1u at the chamfer crease
+
+Inside the box A1u's max sits on the chamfer crease: +5.2 / +6.1 / +4.6 % at drivers
+0.5 / 0.35 / 0.25, against +0.5 / +3.8 / +1.7 % in the face interior (`hook_ansys_crease.md`).
+The wall meets its chamfers at exactly 30° (|n_z| = 0.5), which is both A1u's collocation-cone
+half-angle and the shell's crease-smoothing threshold, so that was the first suspect. It is not
+the cause:
+
+* a 20° or 40° cone changes the crease reading by ≤ 0.9 points;
+* dropping the traction constraint makes it worse (+7.0 / +9.6 / +6.4);
+* projecting out **both** faces' tractions at the crease (the exact state at a convex edge is
+  uniaxial along the edge, so von Mises = |t·σ·t|) raises it further, to +7.2 / +8.1 / +6.6. The
+  excess is in σ_tt along the edge itself.
+
+So it is the cubic fit extrapolating into a wedge-shaped data patch: the solid lies on one side of
+two faces at once, and the curvature estimate reads the 30° normal jump as a ≈ 1-cell radius, which
+pins the patch at its 2.5-cell floor. On the global field the same crease reads within 1–2 points
+of the interior. This is the crease defect left open in §10.5 / §10.9, now with a mechanism. A fix (evaluate
+crease vertices from the interior, or exclude the crease from the peak) is Stage-2 work; it is not
+tuned here, because this hook is a held-out case.
+
+### 11.7 What the hook says
+
+1. **The model is reproduced.** Same faces, same areas, and the global stiffness within ±1.5 % of
+   Ansys at every placement at the app's presets.
+2. **Today's default display under-reads this hot spot**: −4.4 / +4.0 / −4.0 % at the app grid for
+   preview / normal / fine, and −6 / −2 / −3 % mean (worst −11 / −7 / −7 %) over placements.
+   The display with smoothing off and the §27 probe card's headline read high and erratically
+   (card +3 … +47 %).
+3. **On the global field, A1u and the surface chip (shellS) are both unbiased within the noise**
+   (+0.5 … +3 % mean). A1u is slightly tighter at the fine preset. Neither beats the
+   ±3–5 % grid-placement noise, because that noise is in the solved field: a wall that runs
+   nearly parallel to a grid plane makes a terrace of cut cells whose fill fraction sets the peak.
+4. **The §27 box read with a shell reader is the only configuration that is both accurate and
+   placement-proof here**: shellS −1.0 % mean, −2.3 … +2.8 % worst, over 30 runs. The flat shell
+   reads −0.1 … +0.8 % from the fine driver.
+5. **A1u has a crease defect** (+5 % in the box on 30° chamfer edges). The mechanism is
+   identified (§11.6), not fixed.
+
+**Consequence for the pending Stage-2 decision (§10.9).** "A1u as the §27 box reader" needs an
+amendment before it is the plan. On fillets A1u wins (±4.6 %); at this chamfered, gently curved
+hot spot the shell readers win (±2.8 %) and A1u reads +5 %. The candidates are:
+
+* (a) A1u with a crease rule: crease vertices read from the face interior, or from shellS. Gate it
+  on the shaft fillets AND this hook.
+* (b) Show the box's existing surface reading (§27.6, already shipped for STEP parts) as the
+  card's number instead of the raw cell max.
+
+Either way, the probe card's raw-cell headline (+3 … +47 % here) is the first thing worth changing.
+That is a product decision for Stefan; nothing is changed here.
+
+**STOP stands:** no production change, no §28 proposal.

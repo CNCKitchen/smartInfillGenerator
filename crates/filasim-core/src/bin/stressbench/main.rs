@@ -14,6 +14,7 @@
 //!   ref-shaft           E0.1: extrapolated references for T7 / T8
 //!   shaft [cases]       status-quo ladders on T7real / T7syn (and T8 once
 //!                       generated): `--h 1,0.5,0.25,0.125 --lc LC1,LC2,LC3`
+//!   hookansys           Stefan's Ansys hook study: `--h`, `--box`, `--place`, `--out`
 //!
 //! Flags common to all commands: `--save <tsv>` / `--check <tsv>` (regbench
 //! contract: Q rows fail past `--tol`, I rows never fail).
@@ -27,6 +28,7 @@ mod fem2d;
 mod fdm;
 mod fem3d;
 mod geom;
+mod hookcase;
 mod le10;
 mod metrics;
 mod plate3d;
@@ -139,6 +141,31 @@ fn main() {
         }
         "t1debug" => smooth::t1_debug(),
         "t2debug" => stage1::t2_debug(),
+        "hookboxplace" => {
+            let hs: Vec<f64> = arg_value(&args, "--h").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_else(|| vec![0.5, 0.25]);
+            let mut md = String::new();
+            hookcase::box_placement(&mut rows, &mut md, &hs);
+            write_out("hook_ansys_boxplace.md", &md);
+        }
+        "hookcrease" => {
+            let hcs: Vec<f64> = arg_value(&args, "--h").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_else(|| vec![0.5, 0.35, 0.25]);
+            let mut md = String::new();
+            hookcase::crease_diag(&mut md, &hcs);
+            print!("{md}");
+            write_out("hook_ansys_crease.md", &md);
+        }
+        "hookansys" => {
+            // Stefan's Ansys hook convergence study (docs/stressbench-results.md §11).
+            let list = |flag: &str, d: &[f64]| -> Vec<f64> {
+                arg_value(&args, flag).map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_else(|| d.to_vec())
+            };
+            let hs = list("--h", &[1.0, 0.7, 0.5, 0.35, 0.25, 0.18]);
+            let box_hs = list("--box", &[0.5, 0.35, 0.25]);
+            let place_hs = list("--place", &[0.5, 0.25]);
+            let mut md = String::new();
+            hookcase::run(&mut rows, &mut md, &hs, &box_hs, &place_hs);
+            write_out(&arg_value(&args, "--out").unwrap_or_else(|| "hook_ansys.md".into()), &md);
+        }
         "a1cost" => {
             let mut md = String::new();
             stage1::a1u_cost(&mut rows, &mut md);

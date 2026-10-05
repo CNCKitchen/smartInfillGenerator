@@ -82,14 +82,27 @@ pub struct Fields {
     pub free: Option<Vec<bool>>,
     pub a1: crate::a1::A1Params,
     pub a1u: crate::a1u::A1uParams,
+    /// Scalar every reader reports: σ₁ (default) or von Mises (`new_vm`, the
+    /// Ansys "Equivalent Stress" comparison). The `s1_*` arrays hold this
+    /// scalar.
+    pub vm: bool,
 }
 
 impl Fields {
     pub fn new(grid: &VoxelGrid, u: &[f32], eps: &[f32], e0: f64, nu: f64) -> Self {
+        Self::new_kind(grid, u, eps, e0, nu, false)
+    }
+
+    /// Every reader reports von Mises instead of σ₁.
+    pub fn new_vm(grid: &VoxelGrid, u: &[f32], eps: &[f32], e0: f64, nu: f64) -> Self {
+        Self::new_kind(grid, u, eps, e0, nu, true)
+    }
+
+    fn new_kind(grid: &VoxelGrid, u: &[f32], eps: &[f32], e0: f64, nu: f64, vm: bool) -> Self {
         let mat = material_factor(grid, eps);
         let cut = cut_normals(grid);
         let cf = |k: FieldKind| cell_field_cut(grid, u, e0, nu, &mat, None, [0.0; 3], k, Some(&cut));
-        let s1_cells = cf(FieldKind::S1);
+        let s1_cells = cf(if vm { FieldKind::VonMises } else { FieldKind::S1 });
         let s1_cells_f3 = recover_surface(grid, &s1_cells);
         let s1_nodal = recover_nodal(grid, &s1_cells);
         let kinds = [FieldKind::Sxx, FieldKind::Syy, FieldKind::Szz, FieldKind::Sxy, FieldKind::Syz, FieldKind::Szx];
@@ -116,6 +129,25 @@ impl Fields {
             free: None,
             a1: crate::a1::A1Params::default(),
             a1u: crate::a1u::A1uParams::default(),
+            vm,
+        }
+    }
+
+    /// The reported scalar of a full tensor (σ₁ or von Mises).
+    pub fn sc(&self, s: [f64; 6]) -> f64 {
+        if self.vm {
+            (0.5 * ((s[0] - s[1]).powi(2) + (s[1] - s[2]).powi(2) + (s[2] - s[0]).powi(2)) + 3.0 * (s[3] * s[3] + s[4] * s[4] + s[5] * s[5])).sqrt()
+        } else {
+            principals(s)[0]
+        }
+    }
+
+    /// The scalar's `surfshell::corner_values` kind.
+    pub fn kind(&self) -> &'static str {
+        if self.vm {
+            "vm"
+        } else {
+            "s1"
         }
     }
 
@@ -143,7 +175,7 @@ impl Fields {
             .zip(&au)
             .map(|(&i, c)| {
                 std::array::from_fn(|k| match c[k] {
-                    Some((s, rho)) if rho >= A1H_RHO => principals(s)[0],
+                    Some((s, rho)) if rho >= A1H_RHO => self.sc(s),
                     _ => sh[3 * i + k] as f64,
                 })
             })
@@ -391,7 +423,7 @@ pub fn read(method: &str, f: &Fields, work: &Part, feature: &[usize], opts: &She
         "mapT" | "mapF3" => verts()
             .into_iter()
             .map(|p| match f.tensor_at(p, method == "mapF3") {
-                Some(s) => Sample { p, v: principals(s)[0], s },
+                Some(s) => Sample { p, v: f.sc(s), s },
                 None => Sample { p, v: f64::NAN, s: [f64::NAN; 6] },
             })
             .collect(),
@@ -403,7 +435,7 @@ pub fn read(method: &str, f: &Fields, work: &Part, feature: &[usize], opts: &She
                 .filter(|(_, st)| st.ok)
                 .map(|(t, st)| {
                     let s: [f64; 6] = std::array::from_fn(|c| st.sigma[c] as f64);
-                    Sample { p: centroid(t), v: principals(s)[0], s }
+                    Sample { p: centroid(t), v: f.sc(s), s }
                 })
                 .collect()
         }
@@ -415,7 +447,7 @@ pub fn read(method: &str, f: &Fields, work: &Part, feature: &[usize], opts: &She
                 for k in 0..3 {
                     let p = [t[3 * k] as f64, t[3 * k + 1] as f64, t[3 * k + 2] as f64];
                     out.push(match res[j][k] {
-                        Some(s) => Sample { p, v: principals(s)[0], s },
+                        Some(s) => Sample { p, v: f.sc(s), s },
                         None => Sample { p, v: f64::NAN, s: [f64::NAN; 6] },
                     });
                 }
@@ -467,7 +499,7 @@ pub fn shell_smoothed(f: &Fields, work: &Part, opts: &ShellOpts) -> Vec<f32> {
     use filasim_core::surfshell::{corner_values, smooth_to_corners, CREASE_COS};
     let sf = shell_stress(&f.grid, &f.u, &f.active, &work.mesh.tris, opts);
     let corners = smooth_to_corners(&work.mesh.tris, &sf, CREASE_COS);
-    corner_values(&corners, "s1", opts)
+    corner_values(&corners, f.kind(), opts)
 }
 
 /// Per-vertex (or per-triangle for the shell) values over ALL working-mesh
@@ -484,11 +516,11 @@ pub fn surface_values(method: &str, f: &Fields, work: &Part, tris: &[usize], fea
                 .map(|(st, &i)| {
                     if st.ok && feature_mask[i] {
                         let s: [f64; 6] = std::array::from_fn(|c| st.sigma[c] as f64);
-                        let v = principals(s)[0];
+                        let v = f.sc(s);
                         [v; 3]
                     } else if st.ok {
                         let s: [f64; 6] = std::array::from_fn(|c| st.sigma[c] as f64);
-                        let v = principals(s)[0];
+                        let v = f.sc(s);
                         [v; 3]
                     } else {
                         [f64::NAN; 3]
@@ -500,7 +532,7 @@ pub fn surface_values(method: &str, f: &Fields, work: &Part, tris: &[usize], fea
         "A1" | "A1u" => f
             .corner_eval(work, tris, method == "A1u")
             .into_iter()
-            .map(|c| std::array::from_fn(|k| c[k].map(|s| principals(s)[0]).unwrap_or(f64::NAN)))
+            .map(|c| std::array::from_fn(|k| c[k].map(|s| f.sc(s)).unwrap_or(f64::NAN)))
             .collect(),
         "shellS" => {
             let corner = shell_smoothed(f, work, opts);
@@ -516,8 +548,8 @@ pub fn surface_values(method: &str, f: &Fields, work: &Part, tris: &[usize], fea
                         "cells" | "nearest" => f.nearest_cell(p).map(|c| f.s1_cells[c] as f64).unwrap_or(f64::NAN),
                         "cellsF3" => f.nearest_cell(p).map(|c| f.s1_cells_f3[c] as f64).unwrap_or(f64::NAN),
                         "painted" => f.painted_at(p),
-                        "mapT" => f.tensor_at(p, false).map(|s| principals(s)[0]).unwrap_or(f64::NAN),
-                        "mapF3" => f.tensor_at(p, true).map(|s| principals(s)[0]).unwrap_or(f64::NAN),
+                        "mapT" => f.tensor_at(p, false).map(|s| f.sc(s)).unwrap_or(f64::NAN),
+                        "mapF3" => f.tensor_at(p, true).map(|s| f.sc(s)).unwrap_or(f64::NAN),
                         _ => f64::NAN,
                     }
                 })
