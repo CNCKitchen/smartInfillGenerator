@@ -237,6 +237,14 @@ fn main() {
             s28::run(&mut rows, &mut md, &fams, &hs, &keys, levels);
             write_out(&arg_value(&args, "--out").unwrap_or_else(|| "s28_validation.md".into()), &md);
         }
+        "s28diag" => {
+            let h: f64 = arg_value(&args, "--h").and_then(|v| v.parse().ok()).unwrap_or(0.5);
+            let keys: Vec<String> = arg_value(&args, "--keys").map(|v| v.split(',').map(|x| x.to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+            let mut md = String::new();
+            s28::diag_unotch(&mut md, h, &keys);
+            print!("{md}");
+            write_out(&arg_value(&args, "--out").unwrap_or_else(|| "s28_unotch_diag.md".into()), &md);
+        }
         "unotchref" => {
             let levels: u32 = arg_value(&args, "--levels").and_then(|v| v.parse().ok()).unwrap_or(4);
             let mut md = String::new();

@@ -37,6 +37,16 @@ facets the deep boxes read the facets (up to +11.5 %). B5 (Q2 in the box) is fea
 research: E0.7's unstabilised Q2 lost to Q1, stabilisation is unproven for peak stress, and at box
 scale it would save seconds. Recommendation: option 1 plus per-face re-tessellation (§14.4); STOP
 stands.
+**Addendum (2026-10-06, §15): Stage 2 built (DESIGN §28) and validated by the pre-registered
+rule: the seen families pass, the held-out part FAILS at the coarse driver.** The deep probe
+(A1eq headline, gate at 10 box cells per radius, one nested box, per-face re-tessellation through
+meshStep 0.1.2) reads all 210 seen-family runs within −3.3 … +5.5 %. That includes Stefan's groove at
+both drivers, the §13 failure. The held-out U-notched shaft passes all 45 runs at driver 0.25.
+At driver 0.5 it fails 31 of 45, down to −49 %. The cause is not the reader, the gate or the box: the 0.8 mm
+notch gap is 1.6 global cells wide, and at most placements the global voxel model bridges it with
+32 %-occupied cells. The box is then driven by the displacements of an almost un-notched shaft. The
+shipped diagnostics do not flag it (cut-face disagreement 8–9 %, under the 15 % limit). STOP for
+Stefan's decision (§15.5).
 No production solver/optimizer code was changed (`git diff master -- crates/filasim-core/src
 crates/filasim-wasm web` touches only `src/bin/`: the new `stressbench` binary and the
 `solvebench --mem` flag). `regbench --check`: PASS (see §7 for a pre-existing baseline drift).
@@ -78,6 +88,14 @@ $S s2groove --geom groove --out s2_groove.md --save $B        # r4 / r8 / r8s / 
 $S s2groove --geom groove_n5 --out s2_groove_n5.md --save $B  # same, 5° facets
 $S s2groove --geom groove_n2 --keys off000,rx22 --out s2_tess_groove_n2.md
 $S s2gate                                                     # gate signal on the hook
+# §15: Stage 2 (DESIGN §28). meshStep >= 0.1.2 source next to this repo (../meshStep, branch face-overrides)
+$S port --save $B                                    # port fidelity: bench A1eq vs filasim_core::surfrecover
+node scripts/stressbench/gen-unotch-step.mjs target/stressbench-geom/unotch.step 16 2 0.4 25 50   # held-out part
+$S unotchref --levels 4                              # its axisymmetric reference
+$S s28 --fam shafts,hook,t12,groove --out s28_seen.md --save $B   # §28.3, seen families
+$S s28 --fam unotch --out s28_unotch.md --save $B                 # §28.3, held out
+$S s28diag --h 0.5                                   # why the U-notch fails at driver 0.5
+node scripts/stressbench/deep-step-check.mjs shaftWithGroove.step 54 56 0.5 25,5.5,0 11309.7,0,0 288.954   # wasm + meshStep end to end
 STRESSBENCH_THREADS=1 $S a1cost --save $B          # single-thread A1u cost
 $S a1sweep 1; $S a1sweep 2; $S a1audit; $S a1exact  # A1 tuning and diagnostics
 $S a1u; $S a1shaft T8r2 --lc tension --h 0.8,0.4,0.2   # A1u tuning (T1 + T8 r/d 0.2)
@@ -1408,3 +1426,144 @@ little at box scale.** The work for option 1:
    new held-out part, plus the smoke test and regbench.
 
 **STOP.** Bench-only; no production change and no §28 proposal until Stefan decides.
+
+## 15. Stage 2: the §28 deep probe, built and validated (2026-10-05)
+
+**Why:** Stefan chose option 1 of §14: a resolution-gated deeper box. DESIGN §28 records the proposal and
+pre-registers the validation (§28.3) before anything was run. This section reports that validation,
+run through the production entry point, plus the checks that came before it.
+
+### 15.1 What shipped, and what is dormant
+
+| piece | where | state |
+|---|---|---|
+| A1eq reader | `filasim-core/src/surfrecover.rs` | port of the bench reader frozen at `a4f9781`; context built from the box region only |
+| gate + nested box | `filasim-core/src/deepprobe.rs` | first box → A1eq (coarse pass) → gate ρ < 10 box cells → nested refine-4 box (±8 first-box cells, ≥ 3 cells inside the first box's cuts) → A1eq (full pass in the hot zone) |
+| per-face re-tessellation | meshStep `faceOverrides` (branch `face-overrides`, 0.1.2) | built and tested in meshStep; **not published**. The app pins 0.1.1 from npm and feature-detects, so in the shipped app the box reads the imported facets and the card says so until 0.1.2 is published and the pin moved |
+| wasm / worker / store / card | `filasim-wasm`, `web/src` | Solid + Voxel probes take the deep path; As-printed and the shell modes are unchanged |
+| grid-boundary click | `submodel::plan` | the §12.5 `OutsideGrid` refusal is fixed |
+
+### 15.2 Checks before validation
+
+* **Port fidelity** (`stressbench port`, `port_*.md`): the core port against the bench reader on the same
+  solves and meshes, 402 pairs (shafts 18, hook 60, T12 144, groove 180). The largest printed
+  difference is 0.0 points. Pre-registered limit: 0.1.
+* **Contract tests** (`tests/deepprobe.rs`, smoke-wasm §28 block): on a 0.5 mm groove the gate reads
+  4.00 box cells and fires, and the nested box resolves 16.0 cells with driver slip 1e-5. On a flat
+  bar the gate stays off and A1eq reads within 2 % of beam theory. `deep: false` and As-printed results
+  keep the §27 reading. The drawn A1eq maximum equals the headline.
+* **Shipping-path guards:** `regbench --check` gives +0.000 % on all 91 quality metrics against a
+  baseline saved at the pre-change commit `d0a8a1d`; `node scripts/preflight.mjs` passes every hard gate.
+* **Cost** (dec. 3/4 amendment, made before validation): a full A1eq read of a re-tessellated box took
+  325 s in single-threaded wasm. Reading only the hot zone, with a coarse pass for the gate, takes
+  28.6 s, and the reading is unchanged to the digit.
+* **STEP end to end** (`scripts/stressbench/deep-step-check.mjs`): Stefan's groove, 100 MPa pull,
+  h 0.5, one placement, through the app's converter, the wasm bundle and meshStep 0.1.2.
+  * Imported 15° facets: +8.0 %.
+  * Re-tessellated (3 faces, 401 k triangles, 1.0 s): +3.0 %.
+
+  One placement is not evidence; the validation below is.
+
+### 15.3 Validation by the pre-registered rule (`stressbench s28`, `s28_*.md`)
+
+Every run goes through the production `deepprobe::deep_probe`. For each run:
+
+* **Global solve:** on the app tessellation.
+* **Box surface:** the working mesh, or meshStep's re-tessellation of the faces the production
+  `retess_request` asks for, placed like the part.
+* **Loads and supports:** carried over by the production `map_bcs_by_face`.
+* **Click:** the placement's painted max. The shafts are clicked at the reference peak, as in §10.6.
+* **Box:** default tier (refine 4, ±8), gate at 10 box cells per radius.
+
+Raw tables are in `s28_seen.md` and `s28_unotch.md`. `peak on feature` checks that the headline
+corner lies on the family's scored faces; it held on all 300 runs.
+
+**Seen families: 210 runs, all within −5 … +6 %.**
+
+| family | runs | worst under | worst over | gate fired |
+|---|---|---|---|---|
+| shaft fillets (T7real, T7syn, T8 ×3; σ₁) | 18 | −0.8 | +5.0 | 8 (T7 at driver 0.5: 8.0 box cells per radius; T8 r 0.5) |
+| hook (von Mises vs Ansys, 15 placements × 0.5 / 0.25) | 30 | −0.7 | +4.8 | 0 (ρ ≈ 10 mm) |
+| T12 bars (σ₁ exact, 72 runs) | 72 | −2.6 | +5.5 | 0 (flat faces) |
+| groove (von Mises, 15 × 2 drivers × 3 LCs) | 90 | −3.3 | +3.1 | 90 (4.0 / 8.0 → 16 / 32 box cells per radius) |
+
+For the groove, §13.5 measured today's r4 box with A1eq at −9.8 … +1.2 % on the app facets. The deep
+probe with re-tessellation reads −3.3 … +3.1 %. The worst over-read of the seen families (+5.5 %) is
+a T12 sharp edge, where the gate does not fire; §12.2's single-box A1eq read +4.2 % there.
+
+**Held-out U-notched shaft: 90 runs; driver 0.25 passes, driver 0.5 FAILS.** The reference is the
+axisymmetric ladder (`s28_unotch_ref.md`, GCI ≤ 0.005 %). Von Mises / σ₁: LC1 bending
+41.80 / 46.86 MPa, LC2 tension 616.9 / 691.8, LC3 torsion 55.22 / 31.88. Kt(σ₁, net Ø12) is 3.18 /
+3.89 / 2.16.
+
+| load case | driver 0.25 (6.4 → 25.6 box cells per radius) | driver 0.5 (3.2 → 12.8) |
+|---|---|---|
+| LC1 bending | −3.5 … +0.1, pass | −48.9 … −3.3, **13 of 15 fail** |
+| LC2 tension | −3.7 … +1.0, pass | −29.3 … +4.9, **9 of 15 fail** |
+| LC3 torsion | −1.6 … +0.6, pass | −43.5 … −3.4, **9 of 15 fail** |
+
+The gate fired on all 90 runs and the nested box always reached ≥ 12.8 of its own cells per radius,
+so by its own signal every reading was "resolved".
+
+### 15.4 Why driver 0.5 fails: the global model bridges the notch (`s28diag`, `s28_unotch_diag.md`)
+
+LC2, driver 0.5, all 15 placements. The **gap** is the notch's empty slot, x ∈ 25 ± 0.4,
+r ∈ (6.4, 8). It is 0.8 mm wide, which is 1.6 global cells.
+
+| placement | gap cells kept solid | u_x error, 5 mm from the load | deep probe | cut-face first / nested | today's §27 card (raw cells) | bridged faces (exploration) |
+|---|---|---|---|---|---|---|
+| off000, offy50, offz50, rx10, rx22, rx45 | **all** (occ 0.32) | **−6.0 … −6.1 %** | **−25.9 … −28.4 %** | 8.0–9.3 % / 2.4–2.7 % | −17.9 … −22.9 % | 71–86 |
+| rz30, robl | 34–38 % | −3.2 / −3.3 % | **−13.4 / −17.2 %** | 6.3 / 6.5 % | −5.2 / −5.6 % | 0 |
+| rz10 | 39 % | −1.3 % | −6.1 % | 3.2 % | +1.3 % | 0 |
+| off252525, off755025, off126337 | half | −0.6 … +1.1 % | −1.4 … +3.6 % | 2.8–3.6 % | +9.5 … +10.8 % | 0 |
+| offx50, off505050, ry45 | **none** | −0.4 … +0.7 % | −0.9 … +5.4 % | 1.8–3.7 % | +8.3 … +18.1 % | 0 |
+
+* **The mechanism.** At most placements the 0.5 mm grid straddles the 0.8 mm slot with two cells
+  that are each 32 % occupied. That is above the solid floor, so they are kept as soft ersatz
+  material ACROSS the gap. The global model is then about 6 % too stiff and carries load across the
+  notch. The box resolves the slot (4 box cells), but it is driven on its cut faces by that
+  bridged field, so the notch root reads low. Where a cell boundary falls so that the middle cell
+  is empty (offx50, off505050, ry45), the global model is right within 0.7 % and the probe passes.
+  At driver 0.25 the slot is 3.2 cells wide, never bridged, and every run passes.
+* **The reader is not the cause.** The reader, the gate and the nested box behave as designed:
+  ρ reads 6.40 / 25.6 box cells, exactly the 0.4 mm root, and the driver slip is ≤ 5e-5. A box
+  cannot correct a driver that has lost the feature.
+* **The failure is silent.** The cut-face agreement reads 8–9 % on the bridged boxes against 2–4 % on
+  the good ones. Both are under the shipped 15 % limit (§27 dec. 14), so the card would show "Box too
+  small" on none of them.
+* **Today's §27 card fails the same way.** Its raw-cell headline reads −18 … −23 % on the bridged
+  placements, 4–8 points less wrong than the deep probe. Its +8 … +18 % over-read elsewhere partly
+  offsets the driver error, and the deep probe has no such over-read. On this failure mode §28 is
+  therefore WORSE than the status quo, while it is better on every other measured case.
+* **Exploration only — not pre-registered, not shipped.** The `bridged faces` column counts pairs of
+  face-adjacent solid global cells inside the box whose shared face has no material in the box's fine
+  grid on either side. It finds every axis-aligned bridge (71–86 faces) and none on the passing
+  placements. It misses the three tilted bridges (rz10 / rz30 / robl), where the slot crosses
+  the cells diagonally. It is evidence that a detector is feasible, not one.
+
+### 15.5 Verdict and STOP
+
+By the pre-registered rule (§28.3) **the deep probe fails its held-out part** (31 of 90 runs outside
+−5 … +6 %, all at driver 0.5). Nothing was tuned against it. What the evidence says:
+
+1. Where the global model contains the feature, the deep probe meets the rule everywhere tried: 210
+   seen runs, the held-out part at driver 0.25, and the held-out placements at 0.5 where the slot is
+   not bridged.
+2. The failure is a **driver-fidelity limit shared with the shipping §27 box**: a gap narrower than
+   about 2 global cells is bridged in the global voxel model. The shipped cut-face check does not
+   see it, and the deep probe reads it 4–12 points lower than today's card.
+
+Options for Stefan. None is implemented, and each would need its own pre-registered test on a NEW
+held-out part, because the U-notch is now seen:
+
+* **(a) Refuse or flag bridged gaps.** A geometric check on the box's own fine grid against the
+  global, completing the exploratory detector so it handles diagonal bridges, or a pre-solve
+  thin-gap check on the CAD surface (opposite-facing surfaces closer than 2 global cells). The card
+  would lead with "the analysis grid bridges a gap here; refine the global resolution".
+* **(b) Gate the probe on the driver.** Run the deep probe only where the global model resolves the
+  feature's neighbourhood (gap and wall ≥ 2–3 global cells), and otherwise show today's §27 reading
+  with the warning.
+* **(c) Keep the deep probe off by default.** Leave it behind `deep: true` until (a) or (b) is validated.
+
+**STOP.** The §28 code is committed on this branch only. master is untouched and nothing is pushed.
+meshStep 0.1.2 is unpublished.

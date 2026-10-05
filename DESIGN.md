@@ -2546,3 +2546,28 @@ InFEAll pins `meshstep@0.1.1` from npm, so the app feature-detects the option an
 3. meshStep `faceOverrides`, in its own repo: local commit, version 0.1.2, not published.
 4. Wasm API, worker, store and card; smoke test.
 5. Validation per §28.3 → `docs/stressbench-results.md` §15, with the measured numbers written back here.
+
+### 28.5 Validation outcome (2026-10-06): the held-out part fails at the coarse driver. STOP.
+
+Run as pre-registered in §28.3 (`stressbench s28`; details in [docs/stressbench-results.md](docs/stressbench-results.md) §15).
+
+**Seen families: 210 of 210 runs pass, −3.3 … +5.5 %.**
+
+* Shaft fillets: −0.8 … +5.0.
+* Hook: −0.7 … +4.8, the gate never fires.
+* T12: −2.6 … +5.5.
+* Stefan's groove: −3.3 … +3.1 at both drivers. This is the case that failed in §13, at −9.8 %.
+
+**Held-out U-notched shaft: driver 0.25 passes all 45 runs (−3.7 … +1.0); driver 0.5 fails 31 of 45, down to −48.9 %.** The reader is not the cause. The 0.8 mm notch gap is 1.6 global cells wide, and at most placements the global voxel model bridges it: the gap cells are kept at 32 % occupancy. The global model is then 6 % too stiff, and the box is driven by the displacements of an almost un-notched shaft.
+
+The failure is **silent**. The cut-face agreement reads 8–9 %, under dec. 14's 15 % limit. Today's §27 card fails the same way (−18 … −23 %), and the deep probe reads 4–12 points lower than it, because nothing over-reads to offset the driver error. So the band in dec. 7 is **not** shown on the card.
+
+Options for Stefan, each needing its own pre-registered test on a new held-out part:
+
+* (a) Detect a bridged gap: compare the box's fine material with the global, or check the CAD for opposite surfaces closer than 2 global cells. Lead the card with "refine the global resolution". An exploratory face-pair detector catches every axis-aligned bridge but misses the diagonal ones.
+* (b) Run the deep probe only where the global model resolves the feature's neighbourhood.
+* (c) Keep the deep probe off by default (`deep: true` opt-in) until (a) or (b) is validated.
+
+Code state: on branch `stressbench` only, nothing pushed. meshStep 0.1.2 (`faceOverrides`) is on meshStep's branch `face-overrides` and unpublished.
+
+**stressbench log (2026-10-06).** §28 built and validated; seen families pass and the held-out U-notch fails at driver 0.5 (driver bridges the notch gap). `docs/stressbench-results.md` §15. STOP for Stefan's decision.

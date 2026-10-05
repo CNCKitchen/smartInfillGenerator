@@ -581,3 +581,165 @@ pub fn unotch_reference(md: &mut String, levels: u32) {
         println!("  unotch ref {k}: vm {:.4} (GCI {:.3} %), s1 {:.4}", r.vm.best(), 100.0 * r.vm.uncertainty(), r.s1.best());
     }
 }
+
+/// `stressbench s28diag`: why the U-notch at driver 0.5 reads low — how much
+/// of the notch GAP (x ∈ xg ± rg, r ∈ (rc, R): no material) the global voxel
+/// grid fills, the global stiffness (axial tip displacement vs the reference,
+/// LC2) and what the shipped box diagnostics (cut-face agreement, driver slip)
+/// say, per placement.
+pub fn diag_unotch(md: &mut String, h: f64, keys: &[String]) {
+    let Some(sp) = load_step_part("unotch", "target/stressbench-geom/unotch.step") else { return };
+    let un = UNOTCH;
+    let rc = un.r - un.depth + un.rg;
+    let f = 100.0 * PI * un.r * un.r;
+    let rf = groove_ladder(&UNOTCH, ShaftLoad::Axial(f), E_STEEL, NU, 3, &[[0.0, 45.0], [4.0, 45.0]]);
+    let (u_ref, vm_ref) = (rf.probes[0].1[1], rf.vm.best());
+    let dense = |e: u32| sp.ents.iter().position(|&x| x == e).map(|d| d as u32).expect("entity");
+    let (fx, ld) = (dense(UN_FIXED), dense(UN_LOAD));
+    let nf: Vec<u32> = UN_NOTCH.iter().map(|&e| dense(e)).collect();
+    md.push_str(&format!(
+        "
+### U-notch, driver h = {h}, LC2 (100 MPa pull): the notch gap in the global grid
+
+Gap = x ∈ {:.1} ± {:.1}, r ∈ ({rc:.1}, {:.1}) — no material. `gap cells solid` = cells centred in the gap that the voxelizer kept; `mean occ` their occupancy. `u_x(45)` = axial displacement on the axis 5 mm from the loaded end vs the reference.
+
+| placement | gap cells solid | mean occ | u_x(45) error % | A1eq error % | cut-face first / nested % | slip first / nested | bridged faces | §27 card (raw cells) % |
+|---|---|---|---|---|---|---|---|---|
+",
+        un.zg, un.rg, un.r
+    ));
+    for (key, part, origin, axis, ang) in placements(&sp.part, h, &shaft_rotations()) {
+        if !keys.is_empty() && !keys.iter().any(|k| *k == key) {
+            continue;
+        }
+        let grid = match origin {
+            Some(o) => voxelize_aligned(&part.mesh, h, o),
+            None => VoxelGrid::voxelize(&part.mesh, h),
+        };
+        let back = |q: [f64; 3]| rotate_point(q, axis, -ang);
+        let (mut n_gap, mut n_solid, mut occ) = (0usize, 0usize, 0f64);
+        for cz in 0..grid.nz {
+            for cy in 0..grid.ny {
+                for cx in 0..grid.nx {
+                    let c = back([grid.origin[0] + (cx as f64 + 0.5) * h, grid.origin[1] + (cy as f64 + 0.5) * h, grid.origin[2] + (cz as f64 + 0.5) * h]);
+                    let r = (c[1] * c[1] + c[2] * c[2]).sqrt();
+                    if (c[0] - un.zg).abs() < un.rg && r > rc && r < un.r {
+                        n_gap += 1;
+                        let s = grid.scale[grid.cell_index(cx, cy, cz)];
+                        if s > 0.0 {
+                            n_solid += 1;
+                            occ += s as f64;
+                        }
+                    }
+                }
+            }
+        }
+        let work = working_mesh(&part);
+        let feature: Vec<usize> = (0..work.mesh.tris.len()).filter(|&i| nf.contains(&work.face[i])).collect();
+        let tris_of = |fc: u32| -> Vec<u32> { (0..part.face.len() as u32).filter(|&i| part.face[i as usize] == fc).collect() };
+        let bcs = vec![BcSpec { kind: BcKind::Fixed, tris: tris_of(fx) }, BcSpec { kind: BcKind::Force(rotate_point([f, 0.0, 0.0], axis, ang)), tris: tris_of(ld) }];
+        let s = crate::hookcase::settings();
+        let (pg, levels) = pad_for_levels(&grid, s.max_levels);
+        let asm = assemble(&part.mesh, &pg, &bcs, None, &s).expect("assemble");
+        let sol = filasim_core::solve_nodes(&pg, levels, &asm.problem, &s).expect("solve");
+        let mut fl = Fields::new_vm(&pg, &sol.u, &pg.scale, E_STEEL, NU);
+        fl.set_free(&part, &bcs);
+        let ux = crate::hookcase::u_at(&fl, rotate_point([45.0, 0.0, 0.0], axis, ang)).map(|u| {
+            let v = rotate_point(u, axis, -ang);
+            v[0]
+        });
+        let opts = ShellOpts::new(E_STEEL, NU, None);
+        let click = stat(&read("painted", &fl, &work, &feature, &opts)).at;
+        let plan0 = submodel::plan(&pg, click, 8, 4).expect("plan");
+        let wb = deepprobe::map_bcs_by_face(&bcs, &part.mesh, &part.face, &work.face, plan0.lo, plan0.hi).expect("bcs");
+        let req = DeepRequest {
+            refine: RefineRequest { mesh: &work.mesh, global: &pg, u_global: &sol.u, eps_global: None, bcs: &wb, settings: &s, accel: [0.0; 3], density: 7.85e-9, printed: None, center: click, half_cells: 8, refine: 4, cell_cap: 12_000_000 },
+            face: &work.face,
+            kind: PeakKind::VonMises,
+            gate: Some(GATE_CELLS),
+        };
+        let res = deep_probe(&req).expect("deep probe");
+        let bridged = bridged_faces(&pg, &res.first.run.grid, &res.first.plan, 4);
+        // Today's §27 card: the raw scored-cell max of the first (refine-4) box.
+        let card = {
+            use filasim_core::stress::{cell_field_cut, cut_normals, FieldKind};
+            let r = &res.first.run;
+            let mat = filasim_core::eps::material_factor(&r.grid, &r.eps);
+            let c = cell_field_cut(&r.grid, &r.u, E_STEEL, NU, &mat, None, [0.0; 3], FieldKind::VonMises, Some(&cut_normals(&r.grid)));
+            c.iter().zip(&r.score).filter(|(v, &k)| k && v.is_finite()).map(|(v, _)| *v as f64).fold(f64::NAN, f64::max)
+        };
+        let v = res.deepest().reading.peak.map_or(f64::NAN, |p| p.2);
+        let fs = |l: &deepprobe::Level| 100.0 * l.run.diag.face_stress;
+        let sl = |l: &deepprobe::Level| l.run.diag.driver_slip;
+        md.push_str(&format!(
+            "| {key} | {n_solid} / {n_gap} | {:.2} | {:+.1} | {:+.1} | {:.1} / {} | {:.1e} / {} | {bridged} | {:+.1} |
+",
+            if n_solid > 0 { occ / n_solid as f64 } else { 0.0 },
+            ux.map_or(f64::NAN, |u| pct(u, u_ref)),
+            pct(v, vm_ref),
+            fs(&res.first),
+            res.nested.as_ref().map_or("—".into(), |n| format!("{:.1}", fs(n))),
+            sl(&res.first),
+            res.nested.as_ref().map_or("—".into(), |n| format!("{:.1e}", sl(n))),
+            pct(card, vm_ref)
+        ));
+        println!("  diag {key}: bridged {bridged}, gap {n_solid}/{n_gap} solid, ux {:+.1} %, A1eq {:+.1} %, face {:.1} %", ux.map_or(f64::NAN, |u| pct(u, u_ref)), pct(v, vm_ref), fs(&res.first));
+    }
+}
+
+/// EXPLORATION (not shipped, not pre-registered): faces between two SOLID
+/// global cells inside the box across which the box's fine grid has no
+/// material on either side, i.e. the global model connects material the real
+/// geometry separates (a gap narrower than ~2 global cells, bridged by two
+/// partially occupied cells). Counted on the first box's own grid.
+pub fn bridged_faces(global: &VoxelGrid, sub: &VoxelGrid, plan: &submodel::BoxPlan, refine: usize) -> usize {
+    let g0: [i64; 3] = std::array::from_fn(|d| ((plan.lo[d] - global.origin[d]) / global.h).round() as i64);
+    let n: [usize; 3] = [plan.nx / refine, plan.ny / refine, plan.nz / refine];
+    let gsolid = |c: [i64; 3]| -> bool {
+        c.iter().all(|&v| v >= 0)
+            && (c[0] as usize) < global.nx
+            && (c[1] as usize) < global.ny
+            && (c[2] as usize) < global.nz
+            && global.scale[global.cell_index(c[0] as usize, c[1] as usize, c[2] as usize)] > 0.0
+    };
+    let svoid = |i: usize, j: usize, k: usize| -> bool { i >= sub.nx || j >= sub.ny || k >= sub.nz || sub.scale[sub.cell_index(i, j, k)] <= 0.0 };
+    let mut count = 0;
+    for d in 0..3 {
+        let (a, b) = ((d + 1) % 3, (d + 2) % 3);
+        for x in 0..n[0] {
+            for y in 0..n[1] {
+                for z in 0..n[2] {
+                    let c = [x, y, z];
+                    if c[d] + 1 >= n[d] {
+                        continue;
+                    }
+                    let gc: [i64; 3] = std::array::from_fn(|q| g0[q] + c[q] as i64);
+                    let mut gn = gc;
+                    gn[d] += 1;
+                    if !gsolid(gc) || !gsolid(gn) {
+                        continue;
+                    }
+                    let mut all_void = true;
+                    'f: for ua in 0..refine {
+                        for ub in 0..refine {
+                            for side in [refine - 1, refine] {
+                                let mut sc = [0usize; 3];
+                                sc[d] = c[d] * refine + side;
+                                sc[a] = c[a] * refine + ua;
+                                sc[b] = c[b] * refine + ub;
+                                if !svoid(sc[0], sc[1], sc[2]) {
+                                    all_void = false;
+                                    break 'f;
+                                }
+                            }
+                        }
+                    }
+                    if all_void {
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    count
+}
