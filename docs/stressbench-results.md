@@ -17,8 +17,11 @@ gate met without Q2.
 noise of ±3–5 % that lives in the solved field. The default display reads −2 … −6 % on average
 (worst −11 %). The §27 box read with the shell reader is the only placement-proof configuration
 (−2.3 … +2.8 % over 30 runs). A1u over-reads +5 % in the box at chamfer creases, and the probe
-card's raw-cell headline reads +3 … +47 %. The Stage-2 recommendation needs the amendment in
-§11.7; STOP stands.
+card's raw-cell headline reads +3 … +47 %.
+**Addendum (2026-10-05, §12): Stage 1.5.** A1u over-reads sharp edges by up to +19 % in the box; a
+pre-registered crease rule, **A1eq** (edge-aware curvature + quadratic at creases), reads −4.4 …
++5.9 % in the box over 120 runs on three part families (shaft fillets unchanged, hook, new exact
+T12 bars). That is the amended Stage-2 recommendation (§12.5); STOP stands.
 No production solver/optimizer code was changed (`git diff master -- crates/filasim-core/src
 crates/filasim-wasm web` touches only `src/bin/`: the new `stressbench` binary and the
 `solvebench --mem` flag). `regbench --check`: PASS (see §7 for a pre-existing baseline drift).
@@ -45,6 +48,11 @@ $S hookansys --save $B                             # ladder 1…0.18, box, place
 $S hookansys --h 1.0,0.7,0.35 --box "" --place 1.0,0.7,0.35 --out hook_ansys_place_coarse.md --save $B
 $S hookboxplace --h 0.5,0.25 --save $B             # §27 box over 15 placements
 $S hookcrease                                      # A1u at the chamfer crease
+# §12: Stage 1.5, A1u at sharp edges (A1e / A1es / A1eq are readers like the others)
+$S t12 --h 0.5,0.25 --save $B                      # bars in pure oblique bending, exact
+$S s15shafts --save $B                             # shaft fillets in the box, regression
+$S hookboxplace --h 0.5,0.25 --edges --save $B     # hook box over placements, candidates
+$S s15img                                          # hook box images with the candidates
 STRESSBENCH_THREADS=1 $S a1cost --save $B          # single-thread A1u cost
 $S a1sweep 1; $S a1sweep 2; $S a1audit; $S a1exact  # A1 tuning and diagnostics
 $S a1u; $S a1shaft T8r2 --lc tension --h 0.8,0.4,0.2   # A1u tuning (T1 + T8 r/d 0.2)
@@ -85,6 +93,7 @@ displacement check); ν stated per table and always equal to the reference's ν.
 | `A1u` | Stage 1, amended: equilibrated displacement recovery (PPR type) from the nodal values near the surface, evaluated at the surface point (§10.1) |
 | `A1h` | Stage 1 display policy: A1u where the feature radius is resolved (ρ ≥ 3.5 cells), `shellS` below |
 | `A3` | Stage 1 control: Sankar 2022 rank extrapolation of the near-boundary cell population, value only |
+| `A1e` / `A1es` / `A1eq` | Stage 1.5 (§12): A1u with an edge-aware curvature estimate; crease vertices read by the cubic / from shellS / by a quadratic |
 
 The working mesh is the app's (`capped_edges(diag/60, 160k)` for STEP-like imports). The wasm mode
 (`scripts/stressbench/wasm-mode.mjs`, §5) reproduces `painted` (−35.7 %), `nearest` (−20.9 %) and
@@ -956,3 +965,137 @@ Either way, the probe card's raw-cell headline (+3 … +47 % here) is the first 
 That is a product decision for Stefan; nothing is changed here.
 
 **STOP stands:** no production change, no §28 proposal.
+
+## 12. Stage 1.5: A1u at sharp edges (2026-10-05)
+
+**Why:** §11 left the Stage-2 recommendation with a hole. A1u in the box reads +5 % at the hook's
+chamfer creases, the shell readers win there but lose on fillets, and no box reader passed both
+part families. This stage is bench-only (`edges.rs`, `readers::EdgeMode`). No shipping path changed.
+
+### 12.1 Candidates and pass rule, fixed before any run
+
+A *crease* is a working-mesh vertex where two CAD faces' corner normals differ by more than 20°;
+a tangent fillet joint is not one. All three candidates use an **edge-aware curvature estimate**:
+A1u's ρ ignores collocation samples on a face that meets the evaluation face at a sharp edge, so a
+crease no longer pins the patch at its 2.5-cell floor (§11.6). They differ only at crease vertices:
+
+| reader | crease vertices read by |
+|---|---|
+| `A1e` | the same cubic fit |
+| `A1es` | the shellS corner value |
+| `A1eq` | a quadratic fit (Navier-exact, same radius rule) |
+
+Pass rule, as stated to Stefan before the runs:
+
+1. never below −5 % in the box on any family;
+2. shaft fillets unchanged within 0.5 points;
+3. then the smallest worst-case |error| wins.
+
+The 20° threshold and the quadratic degree were not tuned. The hook is now a *seen* case for the
+crease rule. The held-out guard is T12.
+
+### 12.2 T12: bars in pure oblique bending (new, exact)
+
+A 60 mm bar, section 10 × 6 mm, root fixed, the tip cap loaded with a linear σ_xx (16 resultant
+bins; Saint-Venant restores the exact field well before the graded window x ∈ [27, 33]). The pure
+bending solution is exact for any section: σ_xx is linear in (y, z) and every other component is
+zero. The state is therefore uniaxial everywhere, **including on a convex edge**, so every surface
+vertex has an exact reference.
+
+* **Sections:** `sharp` (90° edges) and `chamfer30` (the hook's bevel: normal 30° from the side
+  face, 1.5 × 0.87 mm).
+* **Load cases:** LC-A (σ ∝ y: uniform across the side face, as on the hook) and LC-C (oblique:
+  the peak on an edge with a gradient running into it — the case that punishes reading an edge
+  from inside the face).
+* **Placements:** 9 per h (5 sub-cell offsets, roll 15/30°, yaw 10°, 37° oblique), h = 0.5 / 0.25.
+  Both the global field and the §27 box at the painted max are graded.
+
+Peak error range over the 9 placements, **in the §27 box** (`s15_t12.md`):
+
+| case | h | painted | shellS | A1u | A1e | A1es | A1eq |
+|---|---|---|---|---|---|---|---|
+| sharp LC-A | 0.5 | −2.9 … +1.2 | −1.9 … +19.1 | −1.7 … **+19.0** | −1.7 … +5.5 | −1.9 … +4.1 | −1.7 … +4.2 |
+| sharp LC-A | 0.25 | −3.1 … +1.6 | −1.6 … +4.8 | −1.5 … **+19.1** | −1.5 … +6.2 | −1.6 … +4.0 | −1.5 … +4.0 |
+| sharp LC-C | 0.5 | −6.1 … −0.4 | −4.3 … +12.3 | −2.6 … **+19.3** | −2.6 … +4.9 | −4.3 … +1.1 | −2.6 … +3.5 |
+| sharp LC-C | 0.25 | −7.9 … −0.7 | −3.8 … −1.1 | −2.0 … **+18.3** | −2.0 … +5.6 | −3.8 … −1.1 | −2.0 … +3.6 |
+| chamfer30 LC-A | 0.5 | −1.9 … +1.1 | −0.7 … +6.8 | −0.7 … +5.8 | −0.7 … +4.6 | −0.7 … +4.6 | −0.7 … +4.6 |
+| chamfer30 LC-A | 0.25 | −2.1 … +0.9 | −0.8 … +2.6 | −0.8 … +3.2 | −0.8 … +3.1 | −0.8 … +3.1 | −0.8 … +3.1 |
+| chamfer30 LC-C | 0.5 | −2.4 … +0.2 | −2.6 … +2.2 | −1.3 … +5.4 | −1.3 … +3.3 | −2.6 … +2.2 | −1.3 … +3.1 |
+| chamfer30 LC-C | 0.25 | −3.7 … +0.2 | −2.3 … +0.8 | −1.1 … +3.4 | −1.1 … +1.4 | −2.3 … +0.8 | −1.1 … +1.1 |
+
+Mean signed error **at the crease vertices** in the box: A1u +3.3 / +1.7 / +2.6 / +1.2 on the four
+sharp rows, A1eq +1.3 / +0.3 / +0.5 / −0.2, A1es −1.5 / −1.9 / −2.7 / −3.2.
+
+* **A1u over-reads sharp edges by up to +19 %** in the box and up to +18 % on the global field.
+  The hook's +5 % was the mild 30° version of the same defect.
+* **The edge-aware curvature removes most of it** (A1e ≤ +6.2 %). The quadratic at creases
+  trims the rest (A1eq ≤ +4.6 %, crease mean within ±1.3 %).
+* **Taking crease values from the shell (A1es) under-reads edges that carry a gradient:** crease
+  mean −3 %, worst −4.3 % peak. A CST next to an edge measures the strain half a triangle inside.
+* On the global field A1eq stays within −2.5 … +5.4 % on every T12 row; A1u reaches +17.8 %. The
+  shell readers have single-element outliers at two rotated placements of the sharp bar (flat
+  shell up to +162 %, shellS +100 %, at yaw 10° and 37° oblique), while their crease means stay
+  normal. That is the shell's known tessellation sensitivity (E0.6) on this synthetic bar mesh.
+  It is not attributed to the app without a meshStep-tessellated bar.
+
+### 12.3 Shaft fillets (regression, `s15_shafts_box.md`)
+
+All three candidates read **exactly** what A1u reads on all 18 §10.6 box cases (−4.4 … +4.6 %), to
+the printed digit. Tangent fillets have no crease within reach, so the edge-aware estimate never
+engages. Rule 2: pass.
+
+### 12.4 The hook (seen case, `s15_hook_boxplace.md`)
+
+Same 15 placements × 2 drivers as §11.5, mean [min … max] (std):
+
+| reader | box, driver 0.5 | box, driver 0.25 | global 0.5 | global 0.25 |
+|---|---|---|---|---|
+| A1u | +5.0 [+0.9 … +11.1] (2.1) | +4.8 [+2.2 … +8.4] (2.0) | +1.3 [−2.5 … +8.8] (3.2) | +2.0 [+0.2 … +6.3] (1.9) |
+| A1e | +1.6 [−0.4 … +5.9] (1.3) | +2.5 [+1.5 … +4.4] (0.9) | −1.1 [−3.5 … +1.1] (1.5) | +0.4 [−1.4 … +3.6] (1.6) |
+| A1es | +0.6 [−1.5 … +5.9] (1.6) | +1.7 [+0.3 … +2.6] (0.6) | −1.5 [−4.1 … +0.9] (1.7) | +0.0 [−2.1 … +3.6] (1.8) |
+| **A1eq** | **+1.1 [−0.9 … +5.9] (1.5)** | **+2.3 [+1.5 … +3.9] (0.7)** | **−1.6 [−4.1 … +0.9] (1.6)** | **+0.0 [−2.1 … +3.6] (1.8)** |
+| shellS | −1.0 [−2.3 … +2.8] (1.3) | −1.0 [−1.7 … +0.4] (0.7) | +0.5 [−4.0 … +8.5] (3.3) | +0.8 [−2.4 … +5.5] (2.5) |
+| painted | +0.1 [−3.0 … +5.9] (2.0) | +2.9 [−2.1 … +9.1] (2.6) | −5.7 [−10.7 … −0.2] (3.3) | −2.9 [−7.0 … +0.9] (2.2) |
+
+The +5.9 maximum shared by A1e / A1es / A1eq (and box painted) is the 45° in-plane rotation at
+driver 0.5, where the box field itself reads high. A side benefit on the **global** field: the
+edge-aware estimate halves A1u's placement scatter on the hook (range 11.3 → 4.9 points at
+h = 0.5), because the hot spot sits on a crease where the old patch was pinned at 2.5 cells.
+
+![hook box, candidates, driver 0.5](stressbench-img/S15_hook_box_hc0.5.png)
+
+### 12.5 Verdict by the pre-registered rule
+
+Box results over all three families (18 shaft cases + 30 hook runs + 72 T12 runs):
+
+| reader | worst under-read | worst over-read | rule 1 (≥ −5 %) | rule 2 (fillets ±0.5) | worst \|error\| |
+|---|---|---|---|---|---|
+| A1u | −4.4 | +19.3 | pass | — | 19.3 |
+| A1e | −4.4 | +6.2 | pass | pass | 6.2 |
+| A1es | −4.4 (T12 −4.3) | +5.9 | pass | pass | 5.9 |
+| **A1eq** | −4.4 (T12 −2.6) | +5.9 | pass | pass | **5.9** |
+| shellS (shipping surface mode) | **−11.9** | +19.1 | **fail** | — | 19.1 |
+
+A1es and A1eq tie on worst |error| at the one hook placement where every reader is high. The
+tiebreak is the programme's sign rule (under-prediction is the unsafe sign): A1es reads crease
+vertices ≈ 3 % low wherever an edge carries a gradient, A1eq does not. **A1eq wins:** edge-aware
+curvature, quadratic at creases. In the box it reads −4.4 … +5.9 % over 120 runs on three part
+families. Its −4.4 is a fillet at 1 cell per radius in the driver (T8 r/d 0.05), and its +5.9 is a
+field effect shared by every reader.
+
+**Other finding — the probe refuses clicks on a grid-boundary face.** When a part extent is a whole
+multiple of h, its max face lies on the grid's last node plane, a point on it indexes to cell n,
+and `submodel::plan` returns `OutsideGrid` ("that point is not inside the analysis grid"). This
+happened here on the T12 bar. In the app, a right-click on such a face (e.g. the hook's top face at
+h = 0.5) would be refused the same way. The bench clamps the click 1e-9 h inside the grid (a no-op
+for every interior click). The app is not changed.
+
+**Amended Stage-2 recommendation (replaces §10.9 item 1 and §11.7's open question):** productionize
+**A1eq as the §27 box reader**: A1u + the edge-aware curvature + the quadratic at creases, with the
+crease detection from the working mesh's CAD-face normals. Show it as the probe card's headline in
+place of the raw scored-cell max (+3 … +47 % on the hook). Gate it on all three families (shafts,
+hook placements, T12) plus the existing smoke test. A1eq for the global display (the A1h question)
+remains a separate decision: on fillets at 1–2 cells per radius no fitted reader sees the peak
+(§10.5).
+
+**STOP.** No production change and no §28 proposal until Stefan decides.

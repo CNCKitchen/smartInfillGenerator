@@ -224,6 +224,20 @@ impl UBasis {
     }
 }
 
+/// Sharp-edge knowledge for the edge-aware curvature estimate (Stage 1.5):
+/// the CAD face of every collocation sample and the face pairs that meet at
+/// a sharp edge (corner normals > 20° apart at a shared vertex), sorted.
+pub struct EdgeInfo {
+    pub sample_face: Vec<u32>,
+    pub sharp: Vec<(u32, u32)>,
+}
+
+impl EdgeInfo {
+    fn sharp_pair(&self, a: u32, b: u32) -> bool {
+        a != b && self.sharp.binary_search(&(a.min(b), a.max(b))).is_ok()
+    }
+}
+
 /// The displacement-based evaluator over one solve.
 pub struct A1u<'a> {
     pub ctx: &'a A1<'a>,
@@ -235,6 +249,9 @@ pub struct A1u<'a> {
     e: f64,
     nu: f64,
     pub p: A1uParams,
+    /// `Some` = edge-aware curvature (samples across a sharp edge are not
+    /// curvature); `None` = the Stage-1 estimate.
+    pub edges: Option<EdgeInfo>,
 }
 
 impl<'a> A1u<'a> {
@@ -290,7 +307,7 @@ impl<'a> A1u<'a> {
                 }
             }
         }
-        Self { ctx, g, u, ok_node, node_w, basis: UBasis::new(p.deg, p.navier, nu), e, nu, p }
+        Self { ctx, g, u, ok_node, node_w, basis: UBasis::new(p.deg, p.navier, nu), e, nu, p, edges: None }
     }
 
     /// Local radius of curvature of the free surface at `p`, in cells: the
@@ -298,10 +315,22 @@ impl<'a> A1u<'a> {
     /// samples within 3 cells (any face — a nearby crease counts as tight).
     /// Infinite on a flat neighbourhood.
     pub fn rho_cells(&self, p: [f64; 3], n: [f64; 3]) -> f64 {
+        self.rho_cells_face(p, n, None)
+    }
+
+    /// [`rho_cells`] for a point on CAD face `face`: with [`EdgeInfo`], the
+    /// samples on faces meeting `face` at a sharp edge are skipped — a crease
+    /// is not curvature, and counting it pins the patch at `r_min`.
+    pub fn rho_cells_face(&self, p: [f64; 3], n: [f64; 3], face: Option<u32>) -> f64 {
         let mut kappa: f64 = 0.0;
         for (s, d) in self.ctx.colloc_near(p, n, 3.0, -1.0) {
             if d < 0.5 {
                 continue;
+            }
+            if let (Some(f), Some(e)) = (face, &self.edges) {
+                if e.sharp_pair(f, e.sample_face[s]) {
+                    continue;
+                }
             }
             let (_, nq) = self.ctx.sample(s);
             let dn = ((nq[0] - n[0]).powi(2) + (nq[1] - n[1]).powi(2) + (nq[2] - n[2]).powi(2)).sqrt();
@@ -315,8 +344,14 @@ impl<'a> A1u<'a> {
     }
 
     pub fn eval(&self, p: [f64; 3], n: [f64; 3], free: bool) -> Option<[f64; 6]> {
-        if self.p.tavg <= 0.0 || (self.p.tavg_rho > 0.0 && self.rho_cells(p, n) < self.p.tavg_rho * self.p.tavg) {
-            return self.eval_at(p, n, free);
+        self.eval_face(p, n, free, None)
+    }
+
+    /// [`eval`] at a point on CAD face `face` (used by the edge-aware
+    /// curvature estimate; `None` = the Stage-1 behaviour).
+    pub fn eval_face(&self, p: [f64; 3], n: [f64; 3], free: bool, face: Option<u32>) -> Option<[f64; 6]> {
+        if self.p.tavg <= 0.0 || (self.p.tavg_rho > 0.0 && self.rho_cells_face(p, n, face) < self.p.tavg_rho * self.p.tavg) {
+            return self.eval_at(p, n, free, face);
         }
         // Tangent basis of n.
         let a = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
@@ -338,7 +373,7 @@ impl<'a> A1u<'a> {
                 let (c, s) = (th.cos() * r, th.sin() * r);
                 [p[0] + c * t1[0] + s * t2[0], p[1] + c * t1[1] + s * t2[1], p[2] + c * t1[2] + s * t2[2]]
             };
-            if let Some(v) = self.eval_at(q, n, free) {
+            if let Some(v) = self.eval_at(q, n, free, face) {
                 for c in 0..6 {
                     acc[c] += v[c];
                 }
@@ -352,7 +387,7 @@ impl<'a> A1u<'a> {
         Some(acc.map(|x| x / cnt as f64))
     }
 
-    fn eval_at(&self, p: [f64; 3], n: [f64; 3], free: bool) -> Option<[f64; 6]> {
+    fn eval_at(&self, p: [f64; 3], n: [f64; 3], free: bool, face: Option<u32>) -> Option<[f64; 6]> {
         let g = self.g;
         let h = g.h;
         let prm = &self.p;
@@ -362,7 +397,7 @@ impl<'a> A1u<'a> {
         let m = self.basis.m;
         let z = &self.basis.z;
         let f: [f64; 3] = std::array::from_fn(|d| (p[d] - g.origin[d]) / h);
-        let rho = self.rho_cells(p, n);
+        let rho = self.rho_cells_face(p, n, face);
         let (radius, sigma) = if prm.adapt > 0.0 {
             let rad = if rho.is_finite() { (prm.adapt * rho).clamp(prm.r_min, prm.radius) } else { prm.radius };
             (rad, rad / 1.75)
@@ -532,6 +567,23 @@ impl<'a> A1u<'a> {
 }
 
 /// Parallel evaluation, input order kept (bit-identical to the serial loop).
+/// [`eval_many`] with the CAD face of every point (edge-aware evaluators).
+pub fn eval_many_face(a: &A1u, pts: &[([f64; 3], [f64; 3], bool)], faces: &[u32]) -> Vec<Option<[f64; 6]>> {
+    let nt = crate::a1::threads();
+    let chunk = pts.len().div_ceil(nt).max(64);
+    let mut out: Vec<Option<[f64; 6]>> = vec![None; pts.len()];
+    std::thread::scope(|sc| {
+        for ((o, p), fc) in out.chunks_mut(chunk).zip(pts.chunks(chunk)).zip(faces.chunks(chunk)) {
+            sc.spawn(move || {
+                for ((oo, pp), &ff) in o.iter_mut().zip(p).zip(fc) {
+                    *oo = a.eval_face(pp.0, pp.1, pp.2, Some(ff));
+                }
+            });
+        }
+    });
+    out
+}
+
 pub fn eval_many(a: &A1u, pts: &[([f64; 3], [f64; 3], bool)]) -> Vec<Option<[f64; 6]>> {
     let nt = crate::a1::threads();
     let chunk = pts.len().div_ceil(nt).max(64);

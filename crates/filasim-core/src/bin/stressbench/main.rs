@@ -24,6 +24,7 @@ mod a1u;
 mod axiref;
 mod cavity;
 mod e0;
+mod edges;
 mod fem2d;
 mod fdm;
 mod fem3d;
@@ -144,8 +145,34 @@ fn main() {
         "hookboxplace" => {
             let hs: Vec<f64> = arg_value(&args, "--h").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_else(|| vec![0.5, 0.25]);
             let mut md = String::new();
-            hookcase::box_placement(&mut rows, &mut md, &hs);
-            write_out("hook_ansys_boxplace.md", &md);
+            if args.iter().any(|a| a == "--edges") {
+                // Stage 1.5: the crease-rule candidates on the hook.
+                let glob = ["painted", "shellS", "A1u", "A1e", "A1es", "A1eq"];
+                let boxr = ["cells", "painted", "shell", "shellS", "A1u", "A1e", "A1es", "A1eq"];
+                hookcase::box_placement(&mut rows, &mut md, &hs, &glob, &boxr, "hookE.boxplace");
+                write_out("s15_hook_boxplace.md", &md);
+            } else {
+                hookcase::box_placement(&mut rows, &mut md, &hs, &["painted", "shellS", "A1u"], &hookcase::BOX_READERS, "hookA.boxplace");
+                write_out("hook_ansys_boxplace.md", &md);
+            }
+        }
+        "t12" => {
+            // Stage 1.5 held-out guard: bars in pure oblique bending, exact.
+            let hs: Vec<f64> = arg_value(&args, "--h").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_else(|| vec![0.5, 0.25]);
+            let mut md = String::new();
+            edges::t12(&mut rows, &mut md, &hs);
+            write_out("s15_t12.md", &md);
+        }
+        "s15img" => {
+            let mut md = String::new();
+            hookcase::s15_images(&mut md);
+            print!("{md}");
+        }
+        "s15shafts" => {
+            let mut md = String::new();
+            let cases: Vec<shaftcase::ShaftCase> = ["T7real", "T7syn", "T8r0.5", "T8r1", "T8r2"].iter().filter_map(|id| shaft_case(id, 0.3)).collect();
+            edges::shafts_box(&mut rows, &mut md, &cases);
+            write_out("s15_shafts_box.md", &md);
         }
         "hookcrease" => {
             let hcs: Vec<f64> = arg_value(&args, "--h").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_else(|| vec![0.5, 0.35, 0.25]);

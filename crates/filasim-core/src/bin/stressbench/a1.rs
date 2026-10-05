@@ -277,6 +277,8 @@ pub struct A1<'a> {
     sp: Vec<[f64; 3]>,
     sn: Vec<[f64; 3]>,
     sw: Vec<f64>,
+    /// Working-mesh triangle each sample was cut from.
+    stri: Vec<u32>,
     quad: Basis,
     lin: Basis,
 }
@@ -404,7 +406,7 @@ impl<'a> A1<'a> {
                 Some((lo, hi)) => (0..3).all(|d| c[d] >= lo[d] - margin && c[d] <= hi[d] + margin),
             }
         };
-        let mut samp: Vec<(u64, [f64; 3], [f64; 3], f64)> = Vec::new();
+        let mut samp: Vec<(u64, [f64; 3], [f64; 3], f64, u32)> = Vec::new();
         for (ti, t) in tris.iter().enumerate() {
             if !free[ti] {
                 continue;
@@ -432,7 +434,7 @@ impl<'a> A1<'a> {
                     return;
                 }
                 if let Some(k) = cell_key(g, q) {
-                    samp.push((k, q, [nb[0] / l, nb[1] / l, nb[2] / l], w));
+                    samp.push((k, q, [nb[0] / l, nb[1] / l, nb[2] / l], w, ti as u32));
                 }
             };
             let mf = m as f64;
@@ -456,6 +458,7 @@ impl<'a> A1<'a> {
             sp: samp.iter().map(|s| s.1).collect(),
             sn: samp.iter().map(|s| s.2).collect(),
             sw: samp.iter().map(|s| s.3).collect(),
+            stri: samp.iter().map(|s| s.4).collect(),
             quad: Basis::new(10, p.equilibrium, p.compat, nu),
             lin: Basis::new(4, p.equilibrium, false, nu),
         }
@@ -499,6 +502,15 @@ impl<'a> A1<'a> {
 
     pub fn sample(&self, s: usize) -> ([f64; 3], [f64; 3]) {
         (self.sp[s], self.sn[s])
+    }
+
+    /// The working-mesh triangle sample `s` was cut from.
+    pub fn sample_tri(&self, s: usize) -> u32 {
+        self.stri[s]
+    }
+
+    pub fn n_samples(&self) -> usize {
+        self.sp.len()
     }
 
     #[inline]

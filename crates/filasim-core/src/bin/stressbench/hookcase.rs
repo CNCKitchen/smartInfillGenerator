@@ -35,8 +35,8 @@ use filasim_core::surfshell::{scored_tris, ShellOpts};
 use filasim_core::{pad_for_levels, SolveSettings, VoxelGrid};
 use std::time::Instant;
 
-const E_STEEL: f64 = 200_000.0;
-const NU: f64 = 0.3;
+pub(crate) const E_STEEL: f64 = 200_000.0;
+pub(crate) const NU: f64 = 0.3;
 const FORCE: f64 = 100.0;
 const FIXED_ENT: u32 = 1787;
 const LOAD_ENT: u32 = 1826;
@@ -58,7 +58,7 @@ const UY_REF: f64 = -0.0071488;
 /// Every reader graded; `PANELS` are the surface readers drawn.
 const READERS: [&str; 9] = ["cells", "nearest", "painted", "mapT", "mapF3", "shell", "shellS", "A1u", "A1h"];
 const PANELS: [&str; 7] = ["nearest", "painted", "mapT", "shell", "shellS", "A1u", "A1h"];
-const BOX_READERS: [&str; 6] = ["cells", "painted", "mapT", "shell", "shellS", "A1u"];
+pub(crate) const BOX_READERS: [&str; 6] = ["cells", "painted", "mapT", "shell", "shellS", "A1u"];
 
 /// Richardson through three (h, f) points with UNEQUAL ratios:
 /// f = f∞ − C·hᵖ, p by bisection on the difference ratio. `None` when the
@@ -124,20 +124,20 @@ fn bcs(hook: &Hook, part: &Part, force: [f64; 3]) -> Vec<BcSpec> {
     vec![BcSpec { kind: BcKind::Fixed, tris: tris_of(hook.fixed) }, BcSpec { kind: BcKind::Force(force), tris: tris_of(hook.load) }]
 }
 
-struct Run {
-    grid: VoxelGrid,
-    u: Vec<f32>,
+pub(crate) struct Run {
+    pub grid: VoxelGrid,
+    pub u: Vec<f32>,
     iters: usize,
     secs: f64,
     converged: bool,
-    solid: usize,
+    pub solid: usize,
 }
 
-fn settings() -> SolveSettings {
+pub(crate) fn settings() -> SolveSettings {
     SolveSettings { e0: E_STEEL, nu: NU, tol: 1e-8, max_iter: 4000, ..Default::default() }
 }
 
-fn solve(part: &Part, grid_raw: VoxelGrid, bcs: &[BcSpec]) -> Run {
+pub(crate) fn solve(part: &Part, grid_raw: VoxelGrid, bcs: &[BcSpec]) -> Run {
     let s = settings();
     let (pg, levels) = pad_for_levels(&grid_raw, s.max_levels);
     let t0 = Instant::now();
@@ -285,11 +285,17 @@ fn peak(s: &[Sample]) -> f64 {
 /// along mid-thickness (z = 4.5) beside the Ansys peak.
 #[allow(clippy::too_many_arguments)]
 fn image(f: &Fields, work: &Part, tris: &[usize], chart: &Chart, opts: &ShellOpts, reference: f64, path: &std::path::Path, title: &str) {
+    image_with(&PANELS, f, work, tris, chart, opts, reference, path, title)
+}
+
+/// [`image`] with an explicit panel list (≤ 7 readers).
+#[allow(clippy::too_many_arguments)]
+fn image_with(panels: &[&str], f: &Fields, work: &Part, tris: &[usize], chart: &Chart, opts: &ShellOpts, reference: f64, path: &std::path::Path, title: &str) {
     let mut fmask = vec![false; work.mesh.tris.len()];
     for &i in tris {
         fmask[i] = true;
     }
-    let vals: Vec<Vec<[f64; 3]>> = PANELS.iter().map(|m| surface_values(m, f, work, tris, &fmask, opts)).collect();
+    let vals: Vec<Vec<[f64; 3]>> = panels.iter().map(|m| surface_values(m, f, work, tris, &fmask, opts)).collect();
     let uv: Vec<[[f64; 2]; 3]> = tris.iter().map(|&i| std::array::from_fn(|k| chart.uv(vert(&work.mesh.tris[i], k)))).collect();
     let (mut u0, mut u1, mut v0, mut v1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
     for q in uv.iter().flatten() {
@@ -313,7 +319,7 @@ fn image(f: &Fields, work: &Part, tris: &[usize], chart: &Chart, opts: &ShellOpt
     };
     let pw = 170i64;
     let ph = (pw as f64 * (v1 - v0) / (u1 - u0)) as i64;
-    let ncol = PANELS.len() as i64;
+    let ncol = panels.len() as i64;
     let (top, gap, plot_h) = (40i64, 34i64, 300i64);
     let w = 20 + ncol * (pw + 20) + 110;
     let hgt = top + gap + ph + 40 + plot_h + 60;
@@ -323,7 +329,7 @@ fn image(f: &Fields, work: &Part, tris: &[usize], chart: &Chart, opts: &ShellOpt
     let colors: [[u8; 3]; 7] = [[230, 120, 0], [200, 0, 0], [0, 120, 220], [0, 160, 0], [140, 0, 180], [0, 170, 170], [120, 120, 0]];
     let py0 = top + gap + ph + 50;
     let pl = Panel { x0: 70, y0: py0, w: w - 260, h: plot_h - 40, u0: v0, u1: v1, v0: lo * 0.95, v1: hi * 1.04 };
-    for (k, m) in PANELS.iter().enumerate() {
+    for (k, m) in panels.iter().enumerate() {
         let p = Panel { x0: 20 + k as i64 * (pw + 20), y0: top + gap - 14, w: pw, h: ph, u0, u1, v0, v1 };
         cv.rect(p.x0, p.y0, p.x0 + p.w, p.y0 + p.h, render::GREY);
         let mut best = (f64::MIN, [0.0; 2]);
@@ -373,7 +379,7 @@ fn image(f: &Fields, work: &Part, tris: &[usize], chart: &Chart, opts: &ShellOpt
     for d in [-1.0, 0.0, 1.0] {
         cv.line([a[0], a[1] + d], [b[0], b[1] + d], render::BLACK);
     }
-    cv.text(pl.x0 + pl.w + 10, pl.y0 + 14 * PANELS.len() as i64, &format!("ANSYS {reference:.2}"), 1, render::BLACK);
+    cv.text(pl.x0 + pl.w + 10, pl.y0 + 14 * panels.len() as i64, &format!("ANSYS {reference:.2}"), 1, render::BLACK);
     cv.text(pl.x0, pl.y0 + pl.h + 18, &format!("VON MISES ALONG THE WALL AT MID-THICKNESS (Z = {zmid} +/- 0.6 H; SHELL: ELEMENT CENTROIDS), WALL LENGTH {:.1} MM", chart.len()), 1, render::BLACK);
     cv.save_png(path);
 }
@@ -571,7 +577,7 @@ fn box_arm(
 
 /// Grid offsets (fractions of h, applied as a shift of the grid origin
 /// relative to the part) and rotations (axis, degrees) of the placement arm.
-const OFFSETS: [(&str, [f64; 3]); 8] = [
+pub(crate) const OFFSETS: [(&str, [f64; 3]); 8] = [
     ("off000", [0.0, 0.0, 0.0]),
     ("offx50", [0.5, 0.0, 0.0]),
     ("offy50", [0.0, 0.5, 0.0]),
@@ -800,8 +806,24 @@ pub fn crease_diag(md: &mut String, hcs: &[f64]) {
 /// `fc` (the user's click): the box peak per [`BOX_READERS`] (MPa) over the
 /// scoped triangles 2 coarse cells clear of the cut faces, and the box h.
 #[allow(clippy::too_many_arguments)]
-fn box_read(part: &Part, work: &Part, feature: &[usize], opts: &ShellOpts, fc: &Fields, run: &Run, bcs: &[BcSpec], hc: f64) -> (Vec<f64>, f64) {
+fn box_read(part: &Part, work: &Part, feature: &[usize], opts: &ShellOpts, fc: &Fields, run: &Run, bcs: &[BcSpec], hc: f64, readers: &[&str]) -> (Vec<f64>, f64) {
+    let (ff, bfeat, bh) = box_fields(part, work, feature, opts, fc, run, bcs, hc);
+    (readers.iter().map(|m| peak(&read(m, &ff, work, &bfeat, opts))).collect(), bh)
+}
+
+/// The §27 box clicked at the painted max of `feature` on `fc`: the box
+/// field (von Mises mode, traction-free mask set), the scoped triangles
+/// inside it 2 coarse cells clear of every cut face, and the box h.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn box_fields(part: &Part, work: &Part, feature: &[usize], opts: &ShellOpts, fc: &Fields, run: &Run, bcs: &[BcSpec], hc: f64) -> (Fields, Vec<usize>, f64) {
     let pst = stat(&read("painted", fc, work, feature, opts));
+    // A point on a face lying exactly on the grid's last node plane (a part
+    // extent that is a whole multiple of h) indexes to cell n and the probe
+    // refuses it (`OutsideGrid`); nudge the click 1e-9 h inside. A no-op for
+    // every interior click.
+    let g = &run.grid;
+    let top = [g.origin[0] + g.nx as f64 * g.h, g.origin[1] + g.ny as f64 * g.h, g.origin[2] + g.nz as f64 * g.h];
+    let center: [f64; 3] = std::array::from_fn(|d| pst.at[d].clamp(g.origin[d] + 1e-9 * g.h, top[d] - 1e-9 * g.h));
     let s = settings();
     let req = RefineRequest {
         mesh: &part.mesh,
@@ -813,7 +835,7 @@ fn box_read(part: &Part, work: &Part, feature: &[usize], opts: &ShellOpts, fc: &
         accel: [0.0; 3],
         density: 7.85e-9,
         printed: None,
-        center: pst.at,
+        center,
         half_cells: 8,
         refine: 4,
         cell_cap: 12_000_000,
@@ -825,26 +847,25 @@ fn box_read(part: &Part, work: &Part, feature: &[usize], opts: &ShellOpts, fc: &
     let keep = scored_tris(&brun.grid, &ftris, plan.lo, plan.hi, plan.open, 2.0 * hc, None);
     let inbox = |t: &[f32; 9]| (0..3).all(|d| centroid(t)[d] >= plan.lo[d] && centroid(t)[d] <= plan.hi[d]);
     let bfeat: Vec<usize> = feature.iter().enumerate().filter(|&(k, &i)| keep[k] && inbox(&work.mesh.tris[i])).map(|(_, &i)| i).collect();
-    (BOX_READERS.iter().map(|m| peak(&read(m, &ff, work, &bfeat, opts))).collect(), plan.h)
+    (ff, bfeat, plan.h)
 }
 
 /// **Box over placements**: the placement arm again, each placement read
 /// globally AND through a §27 box clicked at its own painted hot spot — does
 /// the box remove the grid-placement scatter of the global field?
-pub fn box_placement(rows: &mut Rows, md: &mut String, hs: &[f64]) {
+pub fn box_placement(rows: &mut Rows, md: &mut String, hs: &[f64], glob: &[&str], boxr: &[&str], tag: &str) {
     let Some(hook) = load_hook() else { return };
     let (rf, _, _) = ansys_reference();
     let opts = ShellOpts::new(E_STEEL, NU, None);
-    let glob = ["painted", "shellS", "A1u"];
     for &h in hs {
         md.push_str(&format!(
             "\n#### §27 box over placements, driver h = {h} mm (refine 4, ±8 cells, clicked at each placement's painted max)\n\nPeak von Mises error vs Ansys (%). `box cells` is the number the app's probe card shows (raw scored-cell max).\n\n| placement | global {} | box {} |\n|---|{}{}\n",
             glob.join(" | global "),
-            BOX_READERS.join(" | box "),
+            boxr.join(" | box "),
             "---|".repeat(glob.len()),
-            "---|".repeat(BOX_READERS.len())
+            "---|".repeat(boxr.len())
         ));
-        let mut per: Vec<Vec<f64>> = vec![Vec::new(); glob.len() + BOX_READERS.len()];
+        let mut per: Vec<Vec<f64>> = vec![Vec::new(); glob.len() + boxr.len()];
         let mut cases: Vec<(String, String, Part, Option<[f64; 3]>, [f64; 3])> = Vec::new();
         let (lo, _) = hook.part.mesh.bounds().expect("empty");
         for (key, d) in OFFSETS {
@@ -866,13 +887,13 @@ pub fn box_placement(rows: &mut Rows, md: &mut String, hs: &[f64]) {
             let mut f = Fields::new_vm(&run.grid, &run.u, &run.grid.scale, E_STEEL, NU);
             f.set_free(&part, &bc);
             let g: Vec<f64> = glob.iter().map(|m| pct(peak(&read(m, &f, &work, &feature, &opts)), rf)).collect();
-            let (bv, _) = box_read(&part, &work, &feature, &opts, &f, &run, &bc, h);
+            let (bv, _) = box_read(&part, &work, &feature, &opts, &f, &run, &bc, h, boxr);
             let b: Vec<f64> = bv.iter().map(|&v| pct(v, rf)).collect();
             for (k, v) in g.iter().chain(&b).enumerate() {
                 per[k].push(*v);
             }
-            for (m, v) in BOX_READERS.iter().zip(&b) {
-                rows.i(&format!("hookA.boxplace.h{h}.{key}.{m}.pct"), *v);
+            for (m, v) in boxr.iter().zip(&b) {
+                rows.i(&format!("{tag}.h{h}.{key}.{m}.pct"), *v);
             }
             md.push_str(&format!("| {label} | {} |\n", g.iter().chain(&b).map(|v| format!("{v:+.1}")).collect::<Vec<_>>().join(" | ")));
             println!("  boxplace h={h} {key}: global {}, box {}", g.iter().map(|v| format!("{v:+.1}")).collect::<Vec<_>>().join(" "), b.iter().map(|v| format!("{v:+.1}")).collect::<Vec<_>>().join(" "));
@@ -888,11 +909,45 @@ pub fn box_placement(rows: &mut Rows, md: &mut String, hs: &[f64]) {
             md.push_str(&format!("| **{name}** | {} |\n", per.iter().map(|v| format!("{:+.1}", g(v))).collect::<Vec<_>>().join(" | ")));
         }
         md.push_str(&format!("| **range (max−min)** | {} |\n", per.iter().map(|v| format!("{:.1}", mx(v) - mn(v))).collect::<Vec<_>>().join(" | ")));
-        for (k, m) in BOX_READERS.iter().enumerate() {
+        for (k, m) in boxr.iter().enumerate() {
             let v = &per[glob.len() + k];
-            rows.i(&format!("hookA.boxplace.h{h}.{m}.range_pts"), mx(v) - mn(v));
-            rows.i(&format!("hookA.boxplace.h{h}.{m}.min_pct"), mn(v));
-            rows.i(&format!("hookA.boxplace.h{h}.{m}.mean_pct"), mean(v));
+            rows.i(&format!("{tag}.h{h}.{m}.range_pts"), mx(v) - mn(v));
+            rows.i(&format!("{tag}.h{h}.{m}.min_pct"), mn(v));
+            rows.i(&format!("{tag}.h{h}.{m}.mean_pct"), mean(v));
         }
+    }
+}
+
+/// Stage 1.5 comparison image: the hook's §27 box at the app grid, drivers
+/// 0.5 / 0.25, with the crease-rule candidates beside today's readers.
+pub fn s15_images(md: &mut String) {
+    let Some(hook) = load_hook() else { return };
+    let (rf, _, _) = ansys_reference();
+    let part = &hook.part;
+    let work = working_mesh(part);
+    let opts = ShellOpts::new(E_STEEL, NU, None);
+    let chart = Chart::new(part, &hook.wall);
+    let feature = scope_tris(&hook, &work);
+    let bc0 = bcs(&hook, part, [0.0, -FORCE, 0.0]);
+    for hc in [0.5, 0.25] {
+        let run = solve(part, VoxelGrid::voxelize(&part.mesh, hc), &bc0);
+        let mut f = Fields::new_vm(&run.grid, &run.u, &run.grid.scale, E_STEEL, NU);
+        f.set_free(part, &bc0);
+        let (ff, bfeat, bh) = box_fields(part, &work, &feature, &opts, &f, &run, &bc0, hc);
+        let file = format!("S15_hook_box_hc{hc}.png");
+        image_with(
+            &["painted", "shell", "shellS", "A1u", "A1e", "A1es", "A1eq"],
+            &ff,
+            &work,
+            &bfeat,
+            &chart,
+            &opts,
+            rf,
+            &crate::out_dir().join("stressbench-img").join(&file),
+            &format!("HOOK SECTION-27 BOX, DRIVER H={hc}, BOX H={bh}: CREASE-RULE CANDIDATES"),
+        );
+        md.push_str(&format!("
+![hook box candidates hc={hc}](stressbench-img/{file})
+"));
     }
 }

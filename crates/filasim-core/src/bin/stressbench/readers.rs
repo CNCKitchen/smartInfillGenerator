@@ -246,6 +246,99 @@ impl Fields {
         (0..tris.len()).map(|j| [val(3 * j), val(3 * j + 1), val(3 * j + 2)]).collect()
     }
 
+    /// Stage 1.5 edge-aware A1u over `tris`, one scalar per corner (NaN where
+    /// unread). Every mode uses the edge-aware curvature estimate (samples
+    /// across a sharp edge are not curvature); the modes differ only at
+    /// CREASE corners (a vertex where two CAD faces' normals differ > 20°):
+    /// `Rho` reads them with the same cubic fit, `Shell` takes the shellS
+    /// corner value, `Quad` refits them with a quadratic.
+    pub fn corner_eval_edges(&self, work: &Part, tris: &[usize], opts: &ShellOpts, mode: EdgeMode) -> Vec<[f64; 3]> {
+        let free = self.free.as_ref().expect("A1 needs the traction-free mask: call Fields::set_free");
+        assert_eq!(free.len(), work.mesh.tris.len(), "free mask is not over this working mesh");
+        if tris.is_empty() {
+            return Vec::new();
+        }
+        let cn = crate::a1::corner_normals(&work.mesh.tris, &work.face);
+        let (sharp, crease) = sharp_edges(work, &cn);
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for &i in tris {
+            let t = &work.mesh.tris[i];
+            for k in 0..3 {
+                for d in 0..3 {
+                    lo[d] = lo[d].min(t[3 * k + d] as f64);
+                    hi[d] = hi[d].max(t[3 * k + d] as f64);
+                }
+            }
+        }
+        let ctx = crate::a1::A1::new(&self.grid, &self.cells6, &self.mat, self.nu, self.a1, &work.mesh.tris, free, &cn, Some((lo, hi)));
+        let edge_info = || crate::a1u::EdgeInfo {
+            sample_face: (0..ctx.n_samples()).map(|s| work.face[ctx.sample_tri(s) as usize]).collect(),
+            sharp: sharp.clone(),
+        };
+        let mut au = crate::a1u::A1u::new(&ctx, &self.grid, &self.u, &self.active, self.e0, self.nu, self.a1u);
+        au.edges = Some(edge_info());
+        let aq = (mode == EdgeMode::Quad).then(|| {
+            let mut q = crate::a1u::A1u::new(&ctx, &self.grid, &self.u, &self.active, self.e0, self.nu, crate::a1u::A1uParams { deg: 2, ..self.a1u });
+            q.edges = Some(edge_info());
+            q
+        });
+        let sh = (mode == EdgeMode::Shell).then(|| shell_smoothed(self, work, opts));
+        // One evaluation per distinct (position, normal, free, face).
+        type Key = ([u64; 3], [u64; 3], bool, u32);
+        let mut pts: Vec<(Key, [f64; 3], [f64; 3], bool, u32, bool)> = Vec::with_capacity(3 * tris.len());
+        for &i in tris {
+            let t = work.mesh.tris[i];
+            for k in 0..3 {
+                let p = [t[3 * k] as f64, t[3 * k + 1] as f64, t[3 * k + 2] as f64];
+                let n = cn[3 * i + k];
+                let key = (p.map(|x| x.to_bits()), n.map(|x| x.to_bits()), free[i], work.face[i]);
+                pts.push((key, p, n, free[i], work.face[i], crease[3 * i + k]));
+            }
+        }
+        let mut order: Vec<usize> = (0..pts.len()).collect();
+        order.sort_by(|&a, &b| pts[a].0.cmp(&pts[b].0).then(a.cmp(&b)));
+        let mut slot = vec![0usize; pts.len()];
+        let (mut main_p, mut main_f, mut main_of) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut cr_p, mut cr_f, mut cr_of) = (Vec::new(), Vec::new(), Vec::new());
+        let mut nuniq = 0usize;
+        for (j, &i) in order.iter().enumerate() {
+            if j == 0 || pts[i].0 != pts[order[j - 1]].0 {
+                let q = &pts[i];
+                if q.5 && mode == EdgeMode::Quad {
+                    cr_p.push((q.1, q.2, q.3));
+                    cr_f.push(q.4);
+                    cr_of.push(nuniq);
+                } else if !(q.5 && mode == EdgeMode::Shell) {
+                    main_p.push((q.1, q.2, q.3));
+                    main_f.push(q.4);
+                    main_of.push(nuniq);
+                }
+                nuniq += 1;
+            }
+            slot[i] = nuniq - 1;
+        }
+        let mut val: Vec<f64> = vec![f64::NAN; nuniq];
+        for (r, &u) in crate::a1u::eval_many_face(&au, &main_p, &main_f).into_iter().zip(&main_of) {
+            val[u] = r.map(|x| self.sc(x)).unwrap_or(f64::NAN);
+        }
+        if let Some(q) = &aq {
+            for (r, &u) in crate::a1u::eval_many_face(q, &cr_p, &cr_f).into_iter().zip(&cr_of) {
+                val[u] = r.map(|x| self.sc(x)).unwrap_or(f64::NAN);
+            }
+        }
+        (0..tris.len())
+            .map(|j| {
+                std::array::from_fn(|k| {
+                    let c = 3 * j + k;
+                    match &sh {
+                        Some(sv) if pts[c].5 => sv[3 * tris[j] + k] as f64,
+                        _ => val[slot[c]],
+                    }
+                })
+            })
+            .collect()
+    }
+
     fn cell_at(&self, p: [f64; 3]) -> Option<usize> {
         let g = &self.grid;
         let c = |d: usize, n: usize| -> Option<usize> {
@@ -390,6 +483,68 @@ impl Fields {
     }
 }
 
+/// Stage 1.5 crease handling at sharp CAD edges, see
+/// [`Fields::corner_eval_edges`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum EdgeMode {
+    Rho,
+    Shell,
+    Quad,
+}
+
+/// Sharp edges of the working mesh: the CAD face pairs whose corner normals
+/// differ by more than 20° at a shared vertex (a tangent fillet joint is not
+/// one), sorted, and per corner whether it sits on such an edge.
+/// Deterministic: vertices welded by sorting quantized positions.
+pub fn sharp_edges(work: &Part, cn: &[[f64; 3]]) -> (Vec<(u32, u32)>, Vec<bool>) {
+    let tris = &work.mesh.tris;
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for t in tris {
+        for k in 0..3 {
+            for d in 0..3 {
+                lo[d] = lo[d].min(t[3 * k + d] as f64);
+                hi[d] = hi[d].max(t[3 * k + d] as f64);
+            }
+        }
+    }
+    let diag = ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt().max(1e-12);
+    let q = diag * 1e-7;
+    let mut ent: Vec<([i64; 3], usize)> = Vec::with_capacity(3 * tris.len());
+    for (ti, t) in tris.iter().enumerate() {
+        for k in 0..3 {
+            let key = std::array::from_fn(|d| ((t[3 * k + d] as f64 - lo[d]) / q).round() as i64);
+            ent.push((key, 3 * ti + k));
+        }
+    }
+    ent.sort_unstable();
+    let cos20 = 20f64.to_radians().cos();
+    let mut pairs = Vec::new();
+    let mut crease = vec![false; 3 * tris.len()];
+    let mut i = 0;
+    while i < ent.len() {
+        let mut j = i;
+        while j < ent.len() && ent[j].0 == ent[i].0 {
+            j += 1;
+        }
+        for a in i..j {
+            for b in (a + 1)..j {
+                let (ca, cb) = (ent[a].1, ent[b].1);
+                let (fa, fb) = (work.face[ca / 3], work.face[cb / 3]);
+                let (na, nb) = (cn[ca], cn[cb]);
+                if fa != fb && na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2] < cos20 {
+                    pairs.push((fa.min(fb), fa.max(fb)));
+                    crease[ca] = true;
+                    crease[cb] = true;
+                }
+            }
+        }
+        i = j;
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    (pairs, crease)
+}
+
 /// Read one method over the feature triangles of the working mesh. Point
 /// readers sample every vertex of every feature triangle; `cells*` sample
 /// the cells under them; `shell` reads one value per triangle (centroid).
@@ -454,6 +609,17 @@ pub fn read(method: &str, f: &Fields, work: &Part, feature: &[usize], opts: &She
             }
             out
         }
+        "A1e" | "A1es" | "A1eq" => {
+            let v = f.corner_eval_edges(work, feature, opts, edge_mode(method));
+            let mut out = Vec::with_capacity(feature.len() * 3);
+            for (j, &i) in feature.iter().enumerate() {
+                let t = &work.mesh.tris[i];
+                for k in 0..3 {
+                    out.push(Sample { p: [t[3 * k] as f64, t[3 * k + 1] as f64, t[3 * k + 2] as f64], v: v[j][k], s: [0.0; 6] });
+                }
+            }
+            out
+        }
         // A1h: A1u where the local curvature radius is resolved (ρ ≥ A1H_RHO
         // cells), the default surface chip (shellS) below that.
         "A1h" => {
@@ -493,6 +659,14 @@ pub fn read(method: &str, f: &Fields, work: &Part, feature: &[usize], opts: &She
     }
 }
 
+fn edge_mode(method: &str) -> EdgeMode {
+    match method {
+        "A1es" => EdgeMode::Shell,
+        "A1eq" => EdgeMode::Quad,
+        _ => EdgeMode::Rho,
+    }
+}
+
 /// The app's default surface reading: shell on every working-mesh triangle,
 /// tensors averaged to the corners (area-weighted, 30° crease), σ₁ per corner.
 pub fn shell_smoothed(f: &Fields, work: &Part, opts: &ShellOpts) -> Vec<f32> {
@@ -529,6 +703,7 @@ pub fn surface_values(method: &str, f: &Fields, work: &Part, tris: &[usize], fea
                 .collect()
         }
         "A1h" => f.a1h_corners(work, tris, opts),
+        "A1e" | "A1es" | "A1eq" => f.corner_eval_edges(work, tris, opts, edge_mode(method)),
         "A1" | "A1u" => f
             .corner_eval(work, tris, method == "A1u")
             .into_iter()
