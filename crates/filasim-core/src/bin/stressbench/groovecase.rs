@@ -623,9 +623,15 @@ fn rotations() -> Vec<(&'static str, &'static str, [f64; 3], f64)> {
 /// once per load case and read globally AND through a §27 box clicked at its
 /// own painted hot spot (von Mises).
 fn placement(rows: &mut Rows, md: &mut String, sh: &Shaft, refs: &[GrooveRef], h: f64) {
+    placement_with(rows, md, sh, refs, h, &PLACE_GLOB, &PLACE_BOX, "groove.place")
+}
+
+/// [`placement`] with explicit reader lists and row tag.
+#[allow(clippy::too_many_arguments)]
+fn placement_with(rows: &mut Rows, md: &mut String, sh: &Shaft, refs: &[GrooveRef], h: f64, glob: &[&str], boxr: &[&str], tag: &str) {
     let opts = ShellOpts::new(E_STEEL, NU, None);
     let lcs = lcs();
-    let ncol = PLACE_GLOB.len() + PLACE_BOX.len() + 2;
+    let ncol = glob.len() + boxr.len() + 2;
     let mut tabs = vec![String::new(); lcs.len()];
     let mut per: Vec<Vec<Vec<f64>>> = vec![vec![Vec::new(); ncol]; lcs.len()];
     let (lo, _) = sh.part.mesh.bounds().expect("empty");
@@ -653,11 +659,11 @@ fn placement(rows: &mut Rows, md: &mut String, sh: &Shaft, refs: &[GrooveRef], h
             let mut f = Fields::new_vm(&run.grid, &run.u, &run.grid.scale, E_STEEL, NU);
             f.set_free(&part, &bc);
             let rv = refs[k].vm.best();
-            let g: Vec<f64> = PLACE_GLOB.iter().map(|m| pct(peak(&f, &work, &feature, &opts, m), rv)).collect();
+            let g: Vec<f64> = glob.iter().map(|m| pct(peak(&f, &work, &feature, &opts, m), rv)).collect();
             let (brun, bfeat, _, _) = box_solve(&part, &work, &feature, &opts, &f, &run, &bc, h);
             let mut bf = Fields::new_vm(&brun.grid, &brun.u, &brun.eps, E_STEEL, NU);
             bf.set_free(&part, &bc);
-            let mut b: Vec<f64> = PLACE_BOX.iter().map(|m| pct(peak(&bf, &work, &bfeat, &opts, m), rv)).collect();
+            let mut b: Vec<f64> = boxr.iter().map(|m| pct(peak(&bf, &work, &bfeat, &opts, m), rv)).collect();
             let back = |p: [f64; 3]| rotate_point(p, axis, -ang);
             let (cov, atv) = cover(&refs[k], true, &work, &bfeat, &back);
             b.push(cov);
@@ -665,11 +671,11 @@ fn placement(rows: &mut Rows, md: &mut String, sh: &Shaft, refs: &[GrooveRef], h
             for (j, v) in g.iter().chain(&b).enumerate() {
                 per[k][j].push(*v);
             }
-            for (m, v) in PLACE_GLOB.iter().zip(&g) {
-                rows.i(&format!("groove.place.{}.h{h}.{key}.g.{m}.pct", lc.key), *v);
+            for (m, v) in glob.iter().zip(&g) {
+                rows.i(&format!("{tag}.{}.h{h}.{key}.g.{m}.pct", lc.key), *v);
             }
-            for (m, v) in PLACE_BOX.iter().chain(&["cover", "atvert"]).zip(&b) {
-                rows.i(&format!("groove.place.{}.h{h}.{key}.b.{m}.pct", lc.key), *v);
+            for (m, v) in boxr.iter().chain(&["cover", "atvert"]).zip(&b) {
+                rows.i(&format!("{tag}.{}.h{h}.{key}.b.{m}.pct", lc.key), *v);
             }
             tabs[k].push_str(&format!("| {label} | {} |\n", g.iter().chain(&b).map(|v| format!("{v:+.1}")).collect::<Vec<_>>().join(" | ")));
             println!(
@@ -693,8 +699,8 @@ fn placement(rows: &mut Rows, md: &mut String, sh: &Shaft, refs: &[GrooveRef], h
             "\n#### {} — placements at driver h = {h} mm (offsets + rotations; box = §27 refine 4, ±8 cells at each placement's painted max)\n\nPeak von Mises error vs the reference (%). `box cells` is what the app's probe card shows. `covered` = the reference maximum over the angles the box's scored patch covers (below 0: the click put the box off the true peak); `at verts` = the reference at the patch's vertices.{}\n\n| placement | global {} | box {} | covered | at verts |\n|---|{}\n",
             lc.label,
             if app_is_off0 { " The app's grid at this h is offset (0, 0, 0)." } else { "" },
-            PLACE_GLOB.join(" | global "),
-            PLACE_BOX.join(" | box "),
+            glob.join(" | global "),
+            boxr.join(" | box "),
             "---|".repeat(ncol)
         ));
         md.push_str(&tabs[k]);
@@ -702,7 +708,7 @@ fn placement(rows: &mut Rows, md: &mut String, sh: &Shaft, refs: &[GrooveRef], h
             md.push_str(&format!("| **{name}** | {} |\n", per[k].iter().map(|v| format!("{:+.1}", g(v))).collect::<Vec<_>>().join(" | ")));
         }
         md.push_str(&format!("| **range (max−min)** | {} |\n", per[k].iter().map(|v| format!("{:.1}", mx(v) - mn(v))).collect::<Vec<_>>().join(" | ")));
-        for (j, m) in PLACE_GLOB.iter().map(|m| format!("g.{m}")).chain(PLACE_BOX.iter().chain(&["cover", "atvert"]).map(|m| format!("b.{m}"))).enumerate() {
+        for (j, m) in glob.iter().map(|m| format!("g.{m}")).chain(boxr.iter().chain(&["cover", "atvert"]).map(|m| format!("b.{m}"))).enumerate() {
             let v = &per[k][j];
             rows.i(&format!("groove.place.{}.h{h}.{m}.min_pct", lc.key), mn(v));
             rows.i(&format!("groove.place.{}.h{h}.{m}.max_pct", lc.key), mx(v));
@@ -872,4 +878,17 @@ pub fn stage2_feasibility(rows: &mut Rows, md: &mut String, hs: &[f64], geom: &s
 pub fn reference_only(rows: &mut Rows, md: &mut String, levels: u32) {
     md.push_str("\n### Grooved shaft: axisymmetric reference\n");
     references(rows, md, levels);
+}
+
+/// §28.3 port fidelity on the groove: the bench's A1eq against the production
+/// port (`A1eqc`) on the same boxes, 15 placements × 3 load cases per driver.
+pub fn port_check(rows: &mut Rows, md: &mut String, hs: &[f64]) {
+    let Some(sh) = load_shaft() else {
+        eprintln!("groove.bin missing");
+        return;
+    };
+    let refs: Vec<GrooveRef> = lcs().iter().map(|lc| groove_ladder(&GROOVE, lc.load, E_STEEL, NU, 3, &PROBES)).collect();
+    for &h in hs {
+        placement_with(rows, md, &sh, &refs, h, &["A1eq", "A1eqc"], &["A1eq", "A1eqc"], "port.groove");
+    }
 }

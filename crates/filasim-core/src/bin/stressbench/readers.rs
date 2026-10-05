@@ -372,6 +372,23 @@ impl Fields {
             .collect()
     }
 
+    /// A1eq through the PRODUCTION port (`filasim_core::surfrecover`), one
+    /// scalar per corner of `tris` (NaN where unread) — the §28.3 port-fidelity
+    /// twin of `corner_eval_edges(.., EdgeMode::Quad)`.
+    pub fn corner_eval_core(&self, work: &Part, tris: &[usize]) -> Vec<[f64; 3]> {
+        use filasim_core::surfrecover::{Params, Recovery, Surface};
+        let free = self.free.as_ref().expect("A1 needs the traction-free mask: call Fields::set_free");
+        if tris.is_empty() {
+            return Vec::new();
+        }
+        let surf = Surface { tris: &work.mesh.tris, face: &work.face, free };
+        let rec = Recovery::new(&self.grid, &self.u, &self.active, self.e0, self.nu, surf, tris, Params::default());
+        rec.read()
+            .into_iter()
+            .map(|c| std::array::from_fn(|k| c[k].map(|x| self.sc(x.sigma)).unwrap_or(f64::NAN)))
+            .collect()
+    }
+
     fn cell_at(&self, p: [f64; 3]) -> Option<usize> {
         let g = &self.grid;
         let c = |d: usize, n: usize| -> Option<usize> {
@@ -642,8 +659,8 @@ pub fn read(method: &str, f: &Fields, work: &Part, feature: &[usize], opts: &She
             }
             out
         }
-        "A1e" | "A1es" | "A1eq" => {
-            let v = f.corner_eval_edges(work, feature, opts, edge_mode(method));
+        "A1e" | "A1es" | "A1eq" | "A1eqc" => {
+            let v = if method == "A1eqc" { f.corner_eval_core(work, feature) } else { f.corner_eval_edges(work, feature, opts, edge_mode(method)) };
             let mut out = Vec::with_capacity(feature.len() * 3);
             for (j, &i) in feature.iter().enumerate() {
                 let t = &work.mesh.tris[i];
@@ -737,6 +754,7 @@ pub fn surface_values(method: &str, f: &Fields, work: &Part, tris: &[usize], fea
         }
         "A1h" => f.a1h_corners(work, tris, opts),
         "A1e" | "A1es" | "A1eq" => f.corner_eval_edges(work, tris, opts, edge_mode(method)),
+        "A1eqc" => f.corner_eval_core(work, tris),
         "A1" | "A1u" => f
             .corner_eval(work, tris, method == "A1u")
             .into_iter()

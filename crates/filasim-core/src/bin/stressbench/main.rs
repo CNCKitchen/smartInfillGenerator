@@ -202,6 +202,30 @@ fn main() {
             print!("{md}");
             write_out("groove_ref.md", &md);
         }
+        "port" => {
+            // §28.3 port fidelity: the bench's A1eq vs the production port
+            // (`filasim_core::surfrecover`, reader `A1eqc`) on the same solves.
+            let hs: Vec<f64> = arg_value(&args, "--h").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_else(|| vec![0.5, 0.25]);
+            let fams = arg_value(&args, "--fam").unwrap_or_else(|| "shafts,hook,t12,groove".into());
+            let pair = ["A1eq", "A1eqc"];
+            for fam in fams.split(',') {
+                let mut md = String::new();
+                match fam {
+                    "shafts" => {
+                        let cases: Vec<shaftcase::ShaftCase> = ["T7real", "T7syn", "T8r0.5", "T8r1", "T8r2"].iter().filter_map(|id| shaft_case(id, 0.3)).collect();
+                        edges::shafts_box_with(&mut rows, &mut md, &cases, &pair);
+                    }
+                    "hook" => hookcase::box_placement(&mut rows, &mut md, &hs, &pair, &pair, "port.hook"),
+                    "t12" => edges::t12_with(&mut rows, &mut md, &hs, &pair),
+                    "groove" => groovecase::port_check(&mut rows, &mut md, &hs),
+                    other => {
+                        eprintln!("unknown family {other}");
+                        continue;
+                    }
+                }
+                write_out(&format!("port_{fam}.md"), &md);
+            }
+        }
         "s2gate" => {
             let mut md = String::new();
             hookcase::gate_signal(&mut md, &[0.5, 0.35, 0.25]);

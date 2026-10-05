@@ -250,9 +250,20 @@ pub fn plan(
     // The cell holding the click. Snapping the box to GLOBAL cell boundaries is
     // what makes every sub-cell nest inside exactly one parent cell, which the
     // inherit mapping and the driver interpolation both rely on.
+    // A point on a face lying EXACTLY on the grid's last node plane (a part
+    // extent that is a whole multiple of h) indexes to cell n; one a float
+    // hair below the origin to −1. Both are on the grid's own boundary, not
+    // outside it, so they take the boundary cell (DESIGN §28 dec. 11 — the
+    // probe used to refuse them with `OutsideGrid`).
     let idx = |d: usize, n: usize| -> Option<i64> {
-        let f = ((center[d] - global.origin[d]) / global.h).floor();
-        let i = f as i64;
+        let x = (center[d] - global.origin[d]) / global.h;
+        let i = if x >= n as f64 && x <= n as f64 + 1e-6 {
+            n as i64 - 1
+        } else if (-1e-6..0.0).contains(&x) {
+            0
+        } else {
+            x.floor() as i64
+        };
         (i >= 0 && i < n as i64).then_some(i)
     };
     let (cx, cy, cz) = (
@@ -1051,6 +1062,15 @@ fn face_agreement(
 /// the caller reports the correction without an attribution split.
 pub fn refine(req: &RefineRequest) -> Result<(BoxPlan, RefineRun, Option<RefineRun>), RefineError> {
     let plan = plan(req.global, req.center, req.half_cells, req.refine)?;
+    let (head, attribution) = refine_planned(req, &plan)?;
+    Ok((plan, head, attribution))
+}
+
+/// [`refine`] for a box planned by the caller — the §28 nested box, whose
+/// extent is fitted inside the first box's cuts rather than centred by
+/// [`plan`]. `req.center`, `req.half_cells` and `req.refine` are not read.
+pub fn refine_planned(req: &RefineRequest, plan: &BoxPlan) -> Result<(RefineRun, Option<RefineRun>), RefineError> {
+    let plan = *plan;
     let (raw, sub, levels) = build_grid(req.mesh, &plan, req.settings.max_levels, req.cell_cap)?;
     let sub_bcs = clip_bcs(req.mesh, req.bcs, &plan)?;
     let act_g = active_nodes(req.global);
@@ -1095,7 +1115,7 @@ pub fn refine(req: &RefineRequest) -> Result<(BoxPlan, RefineRun, Option<RefineR
     } else {
         None
     };
-    Ok((plan, head, attribution))
+    Ok((head, attribution))
 }
 
 #[cfg(test)]
@@ -1183,5 +1203,18 @@ mod tests {
             assert!(p.lo[d] >= g.origin[d] - 1e-9);
         }
         assert!(plan(&g, [-50.0, 0.0, 0.0], 4, 2).is_err());
+    }
+
+    /// A click on a face lying exactly on the grid's last node plane is on
+    /// the grid, not outside it (§28 dec. 11).
+    #[test]
+    fn click_on_the_last_node_plane_is_inside() {
+        let mesh = box_mesh([10.0, 10.0, 10.0]);
+        let g = VoxelGrid::voxelize(&mesh, 1.0);
+        let top = [g.origin[0] + g.nx as f64 * g.h, 5.0, 5.0];
+        let p = plan(&g, top, 4, 2).expect("boundary click refused");
+        assert!((p.hi[0] - top[0]).abs() < 1e-9);
+        assert!(!p.open[1], "the +x face is the grid boundary, not a cut");
+        assert!(plan(&g, [top[0] + 0.01, 5.0, 5.0], 4, 2).is_err());
     }
 }

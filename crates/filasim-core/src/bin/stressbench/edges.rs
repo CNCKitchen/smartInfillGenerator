@@ -200,6 +200,11 @@ fn grade(vals: &[[f64; 3]], work: &Part, tris: &[usize], body: &dyn Fn([f64; 3])
 
 /// T12 over placements, global field and §27 box, every reader.
 pub fn t12(rows: &mut Rows, md: &mut String, hs: &[f64]) {
+    t12_with(rows, md, hs, &EDGE_READERS)
+}
+
+/// [`t12`] with an explicit reader list (the §28.3 port check adds `A1eqc`).
+pub fn t12_with(rows: &mut Rows, md: &mut String, hs: &[f64], readers: &[&str]) {
     let opts = ShellOpts::new(E_STEEL, NU, None);
     let n3 = (1.0f64 + 4.0 + 9.0).sqrt();
     let rots: Vec<(&str, [f64; 3], f64)> = vec![
@@ -218,10 +223,10 @@ pub fn t12(rows: &mut Rows, md: &mut String, hs: &[f64]) {
                 md.push_str(&format!(
                     "\n#### T12 {} {lc}, h = {h} (σ_max = {smax:.3} MPa; cell entries: peak % / crease mean % / face mean %)\n\n| placement | field | {} |\n|---|---|{}\n",
                     sec.id,
-                    EDGE_READERS.join(" | "),
-                    "---|".repeat(EDGE_READERS.len())
+                    readers.join(" | "),
+                    "---|".repeat(readers.len())
                 ));
-                let mut acc: Vec<Vec<(f64, f64, f64, f64)>> = vec![Vec::new(); 2 * EDGE_READERS.len()];
+                let mut acc: Vec<Vec<(f64, f64, f64, f64)>> = vec![Vec::new(); 2 * readers.len()];
                 let mut placements: Vec<(String, [f64; 3], f64, Option<[f64; 3]>)> = Vec::new();
                 for (key, d) in OFFSETS.iter().take(4).chain(OFFSETS.iter().skip(7)) {
                     placements.push((key.to_string(), [1.0, 0.0, 0.0], 0.0, Some(*d)));
@@ -262,10 +267,10 @@ pub fn t12(rows: &mut Rows, md: &mut String, hs: &[f64]) {
                             mask[i] = true;
                         }
                         let mut cells = Vec::new();
-                        for (k, m) in EDGE_READERS.iter().enumerate() {
+                        for (k, m) in readers.iter().enumerate() {
                             let vals = surface_values(m, fld, &work, tris, &mask, &opts);
                             let g = grade(&vals, &work, tris, &body, &sigma, &crease_yz, smax);
-                            acc[fi * EDGE_READERS.len() + k].push((g.peak, g.crease_mean, g.face_mean, g.crease_min));
+                            acc[fi * readers.len() + k].push((g.peak, g.crease_mean, g.face_mean, g.crease_min));
                             let tag = format!("T12.{}.{lc}.h{h}.{key}.{label}.{m}", sec.id);
                             rows.i(&format!("{tag}.peak_pct"), g.peak);
                             rows.i(&format!("{tag}.crease_mean_pct"), g.crease_mean);
@@ -277,14 +282,14 @@ pub fn t12(rows: &mut Rows, md: &mut String, hs: &[f64]) {
                 }
                 // Summary per field: peak min…max, crease mean, worst crease vertex.
                 for (fi, label) in ["global", "box"].iter().enumerate() {
-                    let cells: Vec<String> = (0..EDGE_READERS.len())
+                    let cells: Vec<String> = (0..readers.len())
                         .map(|k| {
-                            let v = &acc[fi * EDGE_READERS.len() + k];
+                            let v = &acc[fi * readers.len() + k];
                             let pmin = v.iter().map(|x| x.0).fold(f64::MAX, f64::min);
                             let pmax = v.iter().map(|x| x.0).fold(f64::MIN, f64::max);
                             let cm = v.iter().map(|x| x.1).sum::<f64>() / v.len() as f64;
                             let cw = v.iter().map(|x| x.3).fold(f64::MAX, f64::min);
-                            let m = EDGE_READERS[k];
+                            let m = readers[k];
                             rows.i(&format!("T12.{}.{lc}.h{h}.{label}.{m}.peak_min_pct", sec.id), pmin);
                             rows.i(&format!("T12.{}.{lc}.h{h}.{label}.{m}.peak_max_pct", sec.id), pmax);
                             rows.i(&format!("T12.{}.{lc}.h{h}.{label}.{m}.crease_mean_pct", sec.id), cm);
@@ -301,6 +306,11 @@ pub fn t12(rows: &mut Rows, md: &mut String, hs: &[f64]) {
 /// The Stage-1 shaft-fillet box cases (§10.6) re-read with the Stage-1.5
 /// readers: the crease rules must leave tangent fillets alone.
 pub fn shafts_box(rows: &mut Rows, md: &mut String, cases: &[crate::shaftcase::ShaftCase]) {
+    shafts_box_with(rows, md, cases, &EDGE_READERS)
+}
+
+/// [`shafts_box`] with an explicit reader list.
+pub fn shafts_box_with(rows: &mut Rows, md: &mut String, cases: &[crate::shaftcase::ShaftCase], readers: &[&str]) {
     use crate::geom::Profile;
     use crate::readers::read;
     use crate::shaftcase::{self, E0};
@@ -311,8 +321,8 @@ pub fn shafts_box(rows: &mut Rows, md: &mut String, cases: &[crate::shaftcase::S
     let peak = |s: &[crate::readers::Sample]| s.iter().map(|x| x.v).filter(|v| v.is_finite()).fold(f64::NAN, f64::max);
     md.push_str(&format!(
         "\n#### Shaft fillets in the §27 box (§10.6 cases), σ₁, signed peak error vs the axisymmetric reference (%)\n\n| case | LC | driver h_c | {} |\n|---|---|---|{}\n",
-        EDGE_READERS.join(" | "),
-        "---|".repeat(EDGE_READERS.len())
+        readers.join(" | "),
+        "---|".repeat(readers.len())
     ));
     for case in cases {
         let nu = case.nu;
@@ -358,7 +368,7 @@ pub fn shafts_box(rows: &mut Rows, md: &mut String, cases: &[crate::shaftcase::S
                     .filter(|&(k, i)| keep[k] && inbox(&work.mesh.tris[i]))
                     .map(|(_, i)| i)
                     .collect();
-                let cells: Vec<String> = EDGE_READERS
+                let cells: Vec<String> = readers
                     .iter()
                     .map(|m| {
                         let v = pct(peak(&read(m, &ff, &work, &feature, &opts)), rf.s1);
