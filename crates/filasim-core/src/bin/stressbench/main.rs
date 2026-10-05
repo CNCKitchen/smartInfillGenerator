@@ -202,6 +202,21 @@ fn main() {
             print!("{md}");
             write_out("groove_ref.md", &md);
         }
+        "s2gate" => {
+            let mut md = String::new();
+            hookcase::gate_signal(&mut md, &[0.5, 0.35, 0.25]);
+            print!("{md}");
+            write_out("s2_gate_hook.md", &md);
+        }
+        "s2groove" => {
+            // Stage-2 feasibility, option 1: deeper §27 boxes on the groove (§14).
+            let hs: Vec<f64> = arg_value(&args, "--h").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_else(|| vec![0.5, 0.25]);
+            let mut md = String::new();
+            let geom = arg_value(&args, "--geom").unwrap_or_else(|| "groove".into());
+            let keys: Vec<String> = arg_value(&args, "--keys").map(|v| v.split(',').map(|x| x.to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+            groovecase::stage2_feasibility(&mut rows, &mut md, &hs, &geom, &keys);
+            write_out(&arg_value(&args, "--out").unwrap_or_else(|| "s2_groove.md".into()), &md);
+        }
         "groove" => {
             // Stefan's grooved-shaft Ansys study (docs/stressbench-results.md §13).
             let list = |flag: &str, d: &[f64]| -> Vec<f64> {

@@ -252,6 +252,39 @@ impl Fields {
     /// CREASE corners (a vertex where two CAD faces' normals differ > 20°):
     /// `Rho` reads them with the same cubic fit, `Shell` takes the shellS
     /// corner value, `Quad` refits them with a quadratic.
+    /// The edge-aware curvature radius A1eq uses (in cells of THIS field's
+    /// grid) at the given corners `(working-mesh triangle, corner)`: the
+    /// signal a resolution gate would read at the hot spot. `tris` sets the
+    /// collocation window, as for the readers.
+    pub fn rho_edges(&self, work: &Part, tris: &[usize], corners: &[(usize, usize)]) -> Vec<f64> {
+        let free = self.free.as_ref().expect("A1 needs the traction-free mask: call Fields::set_free");
+        if tris.is_empty() {
+            return vec![f64::NAN; corners.len()];
+        }
+        let cn = crate::a1::corner_normals(&work.mesh.tris, &work.face);
+        let (sharp, _) = sharp_edges(work, &cn);
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for &i in tris {
+            let t = &work.mesh.tris[i];
+            for k in 0..3 {
+                for d in 0..3 {
+                    lo[d] = lo[d].min(t[3 * k + d] as f64);
+                    hi[d] = hi[d].max(t[3 * k + d] as f64);
+                }
+            }
+        }
+        let ctx = crate::a1::A1::new(&self.grid, &self.cells6, &self.mat, self.nu, self.a1, &work.mesh.tris, free, &cn, Some((lo, hi)));
+        let mut au = crate::a1u::A1u::new(&ctx, &self.grid, &self.u, &self.active, self.e0, self.nu, self.a1u);
+        au.edges = Some(crate::a1u::EdgeInfo { sample_face: (0..ctx.n_samples()).map(|s| work.face[ctx.sample_tri(s) as usize]).collect(), sharp });
+        corners
+            .iter()
+            .map(|&(i, k)| {
+                let t = &work.mesh.tris[i];
+                au.rho_cells_face([t[3 * k] as f64, t[3 * k + 1] as f64, t[3 * k + 2] as f64], cn[3 * i + k], Some(work.face[i]))
+            })
+            .collect()
+    }
+
     pub fn corner_eval_edges(&self, work: &Part, tris: &[usize], opts: &ShellOpts, mode: EdgeMode) -> Vec<[f64; 3]> {
         let free = self.free.as_ref().expect("A1 needs the traction-free mask: call Fields::set_free");
         assert_eq!(free.len(), work.mesh.tris.len(), "free mask is not over this working mesh");

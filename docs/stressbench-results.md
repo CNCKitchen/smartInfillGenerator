@@ -30,6 +30,13 @@ the best reader by far (the shells read 6–27 % low), but it **fails the pre-re
 −9.8 % at 4 box cells per radius and −6.1 % at 8, both in bending and only at some placements.
 That is a resolution limit, not the crease rule. The Stage-2 recommendation now needs a resolution
 gate or B5 (§13.6); STOP stands.
+**Addendum (2026-10-05, §14): Stage-2 feasibility.** A gated deeper box (shipping `submodel::refine`,
+nested or refine 8, triggered by A1eq's own curvature estimate) passes the −5 … +6 % rule on all 90
+groove runs, **provided the scored face is tessellated finer than the box cell**. With the app's 15°
+facets the deep boxes read the facets (up to +11.5 %). B5 (Q2 in the box) is feasible only as
+research: E0.7's unstabilised Q2 lost to Q1, stabilisation is unproven for peak stress, and at box
+scale it would save seconds. Recommendation: option 1 plus per-face re-tessellation (§14.4); STOP
+stands.
 No production solver/optimizer code was changed (`git diff master -- crates/filasim-core/src
 crates/filasim-wasm web` touches only `src/bin/`: the new `stressbench` binary and the
 `solvebench --mem` flag). `regbench --check`: PASS (see §7 for a pre-existing baseline drift).
@@ -66,6 +73,11 @@ $S s15img                                          # hook box images with the ca
 $S grooveref --levels 4 --save $B                  # axisymmetric reference vs the Ansys meshes
 $S groove --place "" --save $B                     # ladder 1…0.125 × 3 LCs, box at 0.5/0.35/0.25
 $S groove --h "" --box "" --out groove_place.md --save $B   # 15 placements × 3 LCs at 0.5 / 0.25
+# §14: Stage-2 feasibility (5° / 2° tessellations: tess-variants.mjs ... groove_n5=0.001,5,0.25,0 groove_n2=0.0005,2,0.25,0)
+$S s2groove --geom groove --out s2_groove.md --save $B        # r4 / r8 / r8s / nested boxes, app facets
+$S s2groove --geom groove_n5 --out s2_groove_n5.md --save $B  # same, 5° facets
+$S s2groove --geom groove_n2 --keys off000,rx22 --out s2_tess_groove_n2.md
+$S s2gate                                                     # gate signal on the hook
 STRESSBENCH_THREADS=1 $S a1cost --save $B          # single-thread A1u cost
 $S a1sweep 1; $S a1sweep 2; $S a1audit; $S a1exact  # A1 tuning and diagnostics
 $S a1u; $S a1shaft T8r2 --lc tension --h 0.8,0.4,0.2   # A1u tuning (T1 + T8 r/d 0.2)
@@ -1259,4 +1271,140 @@ own pre-registered test:
 2. **B5, Q2 elements in the box:** the report's original next item. It attacks the element-order
    deficit directly instead of out-refining it.
 
-**STOP.** No production change and no §28 proposal until Stefan decides.
+**STOP.** No production change and no §28 proposal until Stefan decides. (§14 evaluates both
+options for feasibility.)
+
+## 14. Stage-2 feasibility: deeper boxes vs Q2 in the box (2026-10-05)
+
+**Why:** §13.6 left two ways forward, and Stefan asked for both to be evaluated for feasibility.
+
+* **Option 1, resolution-gated A1eq,** is measured here with the shipping `submodel::refine` and
+  nothing else (`groovecase::stage2_feasibility`; `s2_groove.md`, `s2_groove_n5.md`,
+  `s2_tess_*.md`).
+* **Option 2, B5,** is assessed from the bench's existing Q2 prototype (E0.7, `fem3d.rs`) and the
+  research notes.
+
+**The groove is a SEEN part for every number in this section.** Any gate threshold taken from it
+must be pre-registered and validated on new parts before it ships.
+
+### 14.1 Option 1: variants and the gate signal
+
+All variants use A1eq, read the same 15 placements × 3 load cases × 2 drivers as §13.5, and are
+clicked at each placement's painted max:
+
+| variant | what | cells | native box s |
+|---|---|---|---|
+| r4 | today: refine 4, ±8 driver cells | 0.21–0.31 M | 0.7–1.4 |
+| r8 | refine 8, same extent | 1.7–2.5 M | 3.0–4.6 |
+| r8s | refine 8, ±4 driver cells (today's cell count) | 0.31–0.37 M | 0.6–0.9 |
+| nest | r4, then a second r4 box (±8 of its own cells) driven by the first, clicked at its A1eq peak | 0.50–0.63 M | 1.9–2.8 |
+
+Wasm, single-threaded, scaled from §5's 17–19 s for a 0.3 M-cell box (≈ 60 µs per cell), the box
+solve alone takes roughly: r4 15 s, r8s 20 s, nest 35 s, r8 2 min. The A1eq read adds ≈ 1–4 s
+(§10.7).
+
+**The gate signal works.** A1eq's own edge-aware curvature estimate at the r4 hot spot reads 4.0
+box cells at driver 0.5 and 7.9–8.0 at driver 0.25, in all 90 runs: the 0.5 mm radius exactly. On
+the hook it reads 89–161 box cells (ρ ≈ 10 mm, `s2_gate_hook.md`), because the chamfer creases are
+ignored as designed. It is infinite on the T12 bars' flat faces, and on the shaft fillets it is
+r_f / h_box (T7 8 / 16, T8 5 / 10 / 20). A gate at N ≈ 8–10 cells per radius would therefore leave
+the hook, T12 and most shaft cases bit-identical, and fire on the groove at driver 0.5 and on T8
+r/d 0.05.
+
+### 14.2 Results: the tessellation is the second limit
+
+A1eq peak error in the box, worst under-read … worst over-read (%) over 15 placements:
+
+**App tessellation** (meshStep auto, 15° normal deviation: 45 k triangles, ≈ 0.13 mm facets across
+the groove):
+
+| driver | r4 | r8 | r8s | nest |
+|---|---|---|---|---|
+| 0.5 (LC1 / LC2 / LC3) | −9.8 … −0.2 | −5.9 … +3.7 | −11.8 … +3.5 | −0.8 … **+8.0** |
+| 0.25 | −6.1 … +1.2 | **−0.4 … +5.0** | −3.8 … +4.0 | +5.4 … **+11.5** |
+
+**5° tessellation** (same STEP, `normalDeviation 5`, surfaceDeviation 0.001, maxEdge 0.25:
+304 k triangles, ≈ 0.04 mm facets):
+
+| driver | r4 | r8 | r8s | nest |
+|---|---|---|---|---|
+| 0.5 — LC1 | −9.2 … −1.4 | −4.0 … +0.9 | −7.7 … −0.7 | **−3.1 … +1.0** |
+| 0.5 — LC2 | −4.6 … −0.3 | −0.3 … +2.9 | −3.4 … +1.1 | −2.0 … +2.6 |
+| 0.5 — LC3 | −3.2 … +0.3 | −1.0 … +2.1 | −3.6 … +1.0 | −1.7 … +1.3 |
+| 0.25 — LC1 | **−3.9 … +0.2** | −2.2 … +1.9 | −5.4 … −1.7 | −1.8 … +0.9 |
+| 0.25 — LC2 | −1.9 … +1.7 | −1.1 … +1.8 | −3.8 … +0.2 | −1.2 … +9.6 ⚠ |
+| 0.25 — LC3 | −0.3 … +1.8 | 0.0 … +2.5 | −1.0 … +1.8 | −0.5 … +0.9 |
+
+The ⚠ is the one nested box that reached the first box's artificial cut face. The nested solve
+then treats that cut as a real boundary. It is a nesting geometry artefact; a product would keep
+the second box at least one cell inside the first box's cuts. A 2° tessellation (1.1 M triangles)
+reads like the 5° one on the two placements tried (`s2_tess_groove_n2.md`).
+
+* **At 4 box cells per radius the limit is resolution:** about −7 … −9 % in bending whatever the
+  facets.
+* **From 8 box cells per radius on, the limit is the tessellation.** With the app's facets (about
+  two box cells long at 8 c/r), today's box reads −6.1 % at driver 0.25, and the nested boxes read
+  the faceted groove at +5 … +12 %. With 5° facets the same boxes read −3.9 … +2.9 %. Rule of
+  thumb from these runs: the scored face's facets must be no longer than about one box cell, i.e.
+  a normal deviation of at most h_box / ρ radians (about 7° at 8 c/r, 3.6° at 16 c/r).
+* **Passing the −5 … +6 % rule on all 45 runs per driver (5° facets):** r8 at both drivers;
+  nest at driver 0.5 (−3.1 … +2.6, at 2.2× today's cells); r4 at driver 0.25. r8s fails at both
+  drivers (to −7.7 %): a ±4-cell box around a one-cell notch takes its boundary displacements
+  from a field that is still wrong there.
+
+### 14.3 Option 2: B5, Q2 elements in the box
+
+* **What exists:** the bench already has a voxel Q2 solver (`fem3d.rs`: HEX20 / HEX27 on the
+  production lattice, exact cut-cell quadrature, and a two-level p-multigrid onto the Q1 corner
+  mesh), so the element itself is not the open question.
+* **What was measured (E0.7, §3.6):** on the Kirsch bore at 5 cells per radius, Q2 with ersatz or
+  unstabilised exact-cut cells reads WORSE than Q1 read at the surface (HEX20 −6.1 %, HEX27
+  −17.8 %, against HEX8 +3.4 %). At equal DOF (2.5 c/r) it reads +3.5 … +8.6 %. Small cut cells
+  wreck p = 2 without stabilisation.
+* **What is missing:** cut-cell stabilisation, either a ghost penalty (jumps of the first and
+  second normal derivatives on the faces of cut cells) or cell aggregation (AgFEM: the DOFs of
+  badly cut cells constrained to extend an interior neighbour). The literature proves both
+  restore optimal convergence and conditioning, with multigrid available (immersed note
+  KQ3/KQ5). It publishes **no peak-stress / Kt accuracy at p = 2**.
+* **What it does not fix:** exact cut quadrature integrates over the tessellated surface, so B5
+  has the same facet requirement as option 1. Q2 resolves facet kinks better, so arguably a
+  stricter one.
+* **What it could save:** B5's promise is "Q2 at h/2 ≈ Q1 at h/4 in DOF, with higher-order
+  accuracy". Option 1's measured premium is 2.2× cells (nest) to 8× (r8) on a box that solves in
+  about 1 s native. B5 can therefore save at most a few seconds native, about 20 s – 2 min in wasm,
+  per probe.
+* **Effort:**
+  * entry experiment: AgFEM-stabilised Q2 in `fem3d` on T2 and the groove box, about a week,
+    outcome uncertain;
+  * production: matrix-free Q2 kernel, per-cut-cell matrices, stabilisation terms, p-MG onto
+    the box's HEX8 hierarchy, Q2 boundary sampling, wasm memory and a Q2-aware reader; about
+    4–8 weeks.
+
+### 14.4 Verdict
+
+| | option 1: gated deeper box | option 2: B5 |
+|---|---|---|
+| accuracy on the groove (measured) | passes −5 … +6 % on all 90 runs, given fine facets | unmeasured; the unstabilised version (E0.7) loses to Q1 |
+| depends on fine tessellation | yes | yes |
+| new numerics | none (shipping `submodel::refine`, refine 4/8, any driver) | stabilised Q2 cut cells, p-MG, new kernel |
+| runtime cost when it fires | +1.2× (nest) … +7× (r8) box cells | ≈ today's box, if it works |
+| effort | ≈ 3–4 weeks incl. validation | ≈ 1 week to learn whether it can work, then 4–8 weeks |
+| risk | low: the remaining pieces are plumbing | high: no published p = 2 Kt evidence, negative E0.7 |
+
+**Option 1 is feasible and is the recommendation; option 2 is feasible only as research and buys
+little at box scale.** The work for option 1:
+
+1. Port A1eq into `filasim-core` (the Stage-2 plan already), with the context build restricted to
+   the patch.
+2. Gate: the probe solves today's box. If A1eq's curvature at its peak is under N box cells
+   (pre-register N; this part suggests 8, and 10 gives margin), a second refine-4 box nests at
+   that peak, kept at least one cell inside the first box's cut faces. The card states the cells
+   per radius it reached.
+3. Tessellation: re-tessellate the scored CAD face for the box with facets no longer than the
+   final box cell. This needs a per-face option in meshStep, which today has only global
+   settings. For STL imports there is no exact surface; the card should say the result reflects
+   the facets.
+4. Validate with a pre-registered gate test on the shafts, hook, T12, the groove and at least one
+   new held-out part, plus the smoke test and regbench.
+
+**STOP.** Bench-only; no production change and no §28 proposal until Stefan decides.

@@ -837,32 +837,54 @@ pub(crate) fn box_solve(
     hc: f64,
 ) -> (submodel::RefineRun, Vec<usize>, submodel::BoxPlan, [f64; 3]) {
     let pst = stat(&read("painted", fc, work, feature, opts));
+    debug_assert!((run.grid.h - hc).abs() < 1e-12);
+    box_at(part, work, feature, &run.grid, &run.u, None, bcs, pst.at, 8, 4)
+}
+
+/// One shipping §27 box (`submodel::refine`) driven by ANY field — the global
+/// solve, or another box's run for a nested level: clicked at `click`,
+/// `half_cells` driver cells either side, `refine` ∈ {2, 4, 8}. Returns the
+/// run, the scoped triangles inside it 2 DRIVER cells clear of every cut
+/// face, the plan and the (clamped) click.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn box_at(
+    part: &Part,
+    work: &Part,
+    feature: &[usize],
+    driver: &VoxelGrid,
+    u: &[f32],
+    eps: Option<&[f32]>,
+    bcs: &[BcSpec],
+    click: [f64; 3],
+    half_cells: usize,
+    refine: usize,
+) -> (submodel::RefineRun, Vec<usize>, submodel::BoxPlan, [f64; 3]) {
     // A point on a face lying exactly on the grid's last node plane (a part
     // extent that is a whole multiple of h) indexes to cell n and the probe
     // refuses it (`OutsideGrid`); nudge the click 1e-9 h inside. A no-op for
     // every interior click.
-    let g = &run.grid;
+    let g = driver;
     let top = [g.origin[0] + g.nx as f64 * g.h, g.origin[1] + g.ny as f64 * g.h, g.origin[2] + g.nz as f64 * g.h];
-    let center: [f64; 3] = std::array::from_fn(|d| pst.at[d].clamp(g.origin[d] + 1e-9 * g.h, top[d] - 1e-9 * g.h));
+    let center: [f64; 3] = std::array::from_fn(|d| click[d].clamp(g.origin[d] + 1e-9 * g.h, top[d] - 1e-9 * g.h));
     let s = settings();
     let req = RefineRequest {
         mesh: &part.mesh,
-        global: &run.grid,
-        u_global: &run.u,
-        eps_global: None,
+        global: driver,
+        u_global: u,
+        eps_global: eps,
         bcs,
         settings: &s,
         accel: [0.0; 3],
         density: 7.85e-9,
         printed: None,
         center,
-        half_cells: 8,
-        refine: 4,
+        half_cells,
+        refine,
         cell_cap: 12_000_000,
     };
     let (plan, brun, _) = submodel::refine(&req).expect("refine");
     let ftris: Vec<[f32; 9]> = feature.iter().map(|&i| work.mesh.tris[i]).collect();
-    let keep = scored_tris(&brun.grid, &ftris, plan.lo, plan.hi, plan.open, 2.0 * hc, None);
+    let keep = scored_tris(&brun.grid, &ftris, plan.lo, plan.hi, plan.open, 2.0 * driver.h, None);
     let inbox = |t: &[f32; 9]| (0..3).all(|d| centroid(t)[d] >= plan.lo[d] && centroid(t)[d] <= plan.hi[d]);
     let bfeat: Vec<usize> = feature.iter().enumerate().filter(|&(k, &i)| keep[k] && inbox(&work.mesh.tris[i])).map(|(_, &i)| i).collect();
     (brun, bfeat, plan, center)
@@ -933,6 +955,37 @@ pub fn box_placement(rows: &mut Rows, md: &mut String, hs: &[f64], glob: &[&str]
             rows.i(&format!("{tag}.h{h}.{m}.min_pct"), mn(v));
             rows.i(&format!("{tag}.h{h}.{m}.mean_pct"), mean(v));
         }
+    }
+}
+
+/// Stage-2 gate signal on the hook: A1eq's edge-aware curvature radius (in
+/// box cells) at the A1eq peak of today's §27 box, at the app grid, per
+/// driver — would a "refine again below N cells per radius" gate fire here?
+pub fn gate_signal(md: &mut String, hcs: &[f64]) {
+    let Some(hook) = load_hook() else { return };
+    let part = &hook.part;
+    let work = working_mesh(part);
+    let opts = ShellOpts::new(E_STEEL, NU, None);
+    let feature = scope_tris(&hook, &work);
+    let bc0 = bcs(&hook, part, [0.0, -FORCE, 0.0]);
+    md.push_str("\n#### Gate signal on the hook (app grid)\n\n| driver h | box h | A1eq peak (MPa) | ρ at the peak (box cells) | ρ (mm) |\n|---|---|---|---|---|\n");
+    for &hc in hcs {
+        let run = solve(part, VoxelGrid::voxelize(&part.mesh, hc), &bc0);
+        let mut f = Fields::new_vm(&run.grid, &run.u, &run.grid.scale, E_STEEL, NU);
+        f.set_free(part, &bc0);
+        let (brun, bfeat, plan, _) = box_solve(part, &work, &feature, &opts, &f, &run, &bc0, hc);
+        let mut bf = Fields::new_vm(&brun.grid, &brun.u, &brun.eps, E_STEEL, NU);
+        bf.set_free(part, &bc0);
+        let smp = read("A1eq", &bf, &work, &bfeat, &opts);
+        let mut best = (f64::MIN, None);
+        for (j, s) in smp.iter().enumerate() {
+            if s.v.is_finite() && s.v > best.0 {
+                best = (s.v, Some((bfeat[j / 3], j % 3)));
+            }
+        }
+        let rho = best.1.map(|c| bf.rho_edges(&work, &bfeat, &[c])[0]).unwrap_or(f64::NAN);
+        md.push_str(&format!("| {hc} | {} | {:.2} | {rho:.1} | {:.2} |\n", plan.h, best.0, rho * plan.h));
+        println!("  hook gate hc={hc}: rho {rho:.1} box cells ({:.2} mm)", rho * plan.h);
     }
 }
 

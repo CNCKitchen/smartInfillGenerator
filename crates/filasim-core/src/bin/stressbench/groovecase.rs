@@ -19,7 +19,7 @@
 
 use crate::axiref::{groove_ladder, Groove, GrooveRef, ShaftLoad};
 use crate::geom::{cyl_x, load_krsh, rotate_part, rotate_point, voxelize_aligned, Part, Profile};
-use crate::hookcase::{box_solve, richardson3, solve, u_at, Run, E_STEEL, NU, OFFSETS};
+use crate::hookcase::{box_at, box_solve, richardson3, solve, u_at, Run, E_STEEL, NU, OFFSETS};
 use crate::metrics::{fmt_rich, pct};
 use crate::readers::{read, surface_values, working_mesh, Fields};
 use crate::render::{self, Canvas, Panel};
@@ -110,9 +110,15 @@ struct Shaft {
 /// The meshStep tessellation, bound by STEP entity id like the app binds its
 /// BCs, then checked against the geometry.
 fn load_shaft() -> Option<Shaft> {
-    let part = load_krsh("target/stressbench-geom/groove.bin")?;
+    load_shaft_named("groove")
+}
+
+/// [`load_shaft`] for a named tessellation in `target/stressbench-geom/`
+/// (`groove` = meshStep auto, as the app imports it).
+fn load_shaft_named(name: &str) -> Option<Shaft> {
+    let part = load_krsh(&format!("target/stressbench-geom/{name}.bin"))?;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let ids: Vec<u32> = std::fs::read_to_string(root.join("target/stressbench-geom/groove.faces"))
+    let ids: Vec<u32> = std::fs::read_to_string(root.join(format!("target/stressbench-geom/{name}.faces")))
         .ok()?
         .lines()
         .filter_map(|l| l.trim().parse().ok())
@@ -701,6 +707,163 @@ fn placement(rows: &mut Rows, md: &mut String, sh: &Shaft, refs: &[GrooveRef], h
             rows.i(&format!("groove.place.{}.h{h}.{m}.min_pct", lc.key), mn(v));
             rows.i(&format!("groove.place.{}.h{h}.{m}.max_pct", lc.key), mx(v));
             rows.i(&format!("groove.place.{}.h{h}.{m}.mean_pct", lc.key), mean(v));
+        }
+    }
+}
+
+/// **Stage-2 feasibility, option 1 (resolution):** the same 15 placements ×
+/// 3 load cases × drivers, each read by A1eq through four box variants, all
+/// shipping `submodel::refine`:
+/// * `r4` today's box (refine 4, ±8 driver cells, clicked at the painted max);
+/// * `r8` refine 8, same extent (8× the cells);
+/// * `r8s` refine 8, half the extent (±4 cells: today's cell count);
+/// * `nest` a second refine-4 box (±8 of ITS driver's cells) driven by the
+///   `r4` box's field and clicked at the `r4` A1eq peak (≈ 2× today's cost).
+/// Also the gate signal: A1eq's edge-aware curvature radius at the `r4` A1eq
+/// peak, in `r4` box cells.
+pub fn stage2_feasibility(rows: &mut Rows, md: &mut String, hs: &[f64], geom: &str, keys: &[String]) {
+    let Some(sh) = load_shaft_named(geom) else {
+        eprintln!("{geom}.bin missing");
+        return;
+    };
+    let tag = if geom == "groove" { "groove.s2".to_string() } else { format!("groove.s2.{geom}") };
+    md.push_str(&format!("\nTessellation: `{geom}` ({} triangles).\n", sh.part.mesh.tris.len()));
+    let refs: Vec<GrooveRef> = lcs().iter().map(|lc| groove_ladder(&GROOVE, lc.load, E_STEEL, NU, 3, &PROBES)).collect();
+    let opts = ShellOpts::new(E_STEEL, NU, None);
+    const VARS: [&str; 4] = ["r4", "r8", "r8s", "nest"];
+    md.push_str("\n### Stage-2 feasibility, option 1: deeper boxes on the grooved shaft (A1eq, von Mises)\n\nReference: the axisymmetric ladder to level 3 (identical to level 4 within 0.01 %). Each cell: peak error % (box cells per groove radius in the deepest box).\n");
+    for &h in hs {
+        let lcsv = lcs();
+        let mut tabs = vec![String::new(); lcsv.len()];
+        let mut per: Vec<Vec<Vec<f64>>> = vec![vec![Vec::new(); VARS.len()]; lcsv.len()];
+        let mut cells: Vec<Vec<Vec<f64>>> = vec![vec![Vec::new(); VARS.len()]; lcsv.len()];
+        let mut secs: Vec<Vec<Vec<f64>>> = vec![vec![Vec::new(); VARS.len()]; lcsv.len()];
+        let mut rhos: Vec<Vec<f64>> = vec![Vec::new(); lcsv.len()];
+        let mut inside_all = true;
+        let (lo, _) = sh.part.mesh.bounds().expect("empty");
+        let mut cases: Vec<(String, String, Part, Option<[f64; 3]>, [f64; 3], f64)> = Vec::new();
+        for (key, d) in OFFSETS {
+            cases.push((key.into(), format!("offset ({}, {}, {}) h", d[0], d[1], d[2]), sh.part.clone(), Some([lo[0] - d[0] * h, lo[1] - d[1] * h, lo[2] - d[2] * h]), [1.0, 0.0, 0.0], 0.0));
+        }
+        for (key, label, axis, deg) in rotations() {
+            let ang = deg.to_radians();
+            cases.push((key.into(), label.into(), rotate_part(&sh.part, axis, ang), None, axis, ang));
+        }
+        for (key, label, part, origin, axis, ang) in cases {
+            if !keys.is_empty() && !keys.iter().any(|k| *k == key) {
+                continue;
+            }
+            let t0 = Instant::now();
+            let work = working_mesh(&part);
+            let feature = groove_tris(&sh, &work);
+            let back = |p: [f64; 3]| rotate_point(p, axis, -ang);
+            let grid = match origin {
+                Some(o) => voxelize_aligned(&part.mesh, h, o),
+                None => VoxelGrid::voxelize(&part.mesh, h),
+            };
+            for (k, lc) in lcsv.iter().enumerate() {
+                let bc = bcs(&sh, &part, rotate_kind(&bc_kind(lc.load), axis, ang));
+                let run = solve(&part, grid.clone(), &bc);
+                let mut f = Fields::new_vm(&run.grid, &run.u, &run.grid.scale, E_STEEL, NU);
+                f.set_free(&part, &bc);
+                let rv = refs[k].vm.best();
+                let click = stat(&read("painted", &f, &work, &feature, &opts)).at;
+                // Read one box: A1eq peak error, its corner, coverage.
+                let read_box = |run: &filasim_core::submodel::RefineRun, bfeat: &[usize]| -> (f64, Option<(usize, usize)>, [f64; 3], Fields) {
+                    let mut bf = Fields::new_vm(&run.grid, &run.u, &run.eps, E_STEEL, NU);
+                    bf.set_free(&part, &bc);
+                    let smp = read("A1eq", &bf, &work, bfeat, &opts);
+                    let mut best = (f64::MIN, None, [0.0; 3]);
+                    for (j, s) in smp.iter().enumerate() {
+                        if s.v.is_finite() && s.v > best.0 {
+                            best = (s.v, Some((bfeat[j / 3], j % 3)), s.p);
+                        }
+                    }
+                    (pct(best.0, rv), best.1, best.2, bf)
+                };
+                let mut row: Vec<String> = Vec::new();
+                let mut cst: Vec<String> = Vec::new();
+                // r4
+                let ts = Instant::now();
+                let (b0, f0, p0, _) = box_at(&part, &work, &feature, &run.grid, &run.u, None, &bc, click, 8, 4);
+                let s0 = ts.elapsed().as_secs_f64();
+                let (e0, c0, at0, bf0) = read_box(&b0, &f0);
+                let rho = c0.map(|c| bf0.rho_edges(&work, &f0, &[c])[0]).unwrap_or(f64::NAN);
+                rhos[k].push(rho);
+                // r8, r8s
+                let ts = Instant::now();
+                let (b1, f1, p1, _) = box_at(&part, &work, &feature, &run.grid, &run.u, None, &bc, click, 8, 8);
+                let s1 = ts.elapsed().as_secs_f64();
+                let (e1, ..) = read_box(&b1, &f1);
+                let ts = Instant::now();
+                let (b3, f3, p3, _) = box_at(&part, &work, &feature, &run.grid, &run.u, None, &bc, click, 4, 8);
+                let s3 = ts.elapsed().as_secs_f64();
+                let (e3, ..) = read_box(&b3, &f3);
+                // nest: driven by the r4 box, clicked at its A1eq peak.
+                let ts = Instant::now();
+                let (b2, f2, p2, _) = box_at(&part, &work, &feature, &b0.grid, &b0.u, Some(&b0.eps), &bc, at0, 8, 4);
+                let s2 = s0 + ts.elapsed().as_secs_f64();
+                let (e2, ..) = read_box(&b2, &f2);
+                // Only the r4 box's ARTIFICIAL cut faces matter: where it ran
+                // into the global grid's boundary the part itself ends.
+                let inside = (0..3).all(|d| (!p0.open[2 * d] || p2.lo[d] >= p0.lo[d] + p0.h - 1e-9) && (!p0.open[2 * d + 1] || p2.hi[d] <= p0.hi[d] - p0.h + 1e-9));
+                inside_all &= inside;
+                let covs: Vec<f64> = [&f0, &f1, &f3, &f2].iter().map(|bf| cover(&refs[k], true, &work, bf, &back).0).collect();
+                for (j, (e, (c, s))) in [e0, e1, e3, e2].iter().zip([(p0.cells, s0), (p1.cells, s1), (p3.cells, s3), (p0.cells + p2.cells, s2)]).enumerate() {
+                    per[k][j].push(*e);
+                    cells[k][j].push(c as f64);
+                    secs[k][j].push(s);
+                    rows.i(&format!("{tag}.{}.h{h}.{key}.{}.pct", lc.key, VARS[j]), *e);
+                    rows.i(&format!("{tag}.{}.h{h}.{key}.{}.cover_pct", lc.key, VARS[j]), covs[j]);
+                }
+                rows.i(&format!("{tag}.{}.h{h}.{key}.rho_r4_cells", lc.key), rho);
+                let crr = |p: &filasim_core::submodel::BoxPlan| GROOVE.rg / p.h;
+                row.push(format!("{e0:+.1} ({:.0})", crr(&p0)));
+                row.push(format!("{rho:.1}"));
+                row.push(format!("{e1:+.1} ({:.0})", crr(&p1)));
+                row.push(format!("{e3:+.1} ({:.0})", crr(&p3)));
+                row.push(format!("{e2:+.1} ({:.0}){}", crr(&p2), if inside { "" } else { " ⚠" }));
+                cst.push(format!("{:.2} / {:.2} / {:.2} / {:.2}", p0.cells as f64 / 1e6, p1.cells as f64 / 1e6, p3.cells as f64 / 1e6, (p0.cells + p2.cells) as f64 / 1e6));
+                cst.push(format!("{s0:.1} / {s1:.1} / {s3:.1} / {s2:.1}"));
+                cst.push(covs.iter().map(|c| format!("{c:+.1}")).collect::<Vec<_>>().join(" / "));
+                tabs[k].push_str(&format!("| {label} | {} | {} |\n", row.join(" | "), cst.join(" | ")));
+                println!("  s2 {} h={h} {key}: r4 {e0:+.1} (rho {rho:.1}) r8 {e1:+.1} r8s {e3:+.1} nest {e2:+.1}{}", lc.key, if inside { "" } else { " (nest leaves r4 box!)" });
+            }
+            println!("  s2 h={h} {key} done in {:.0} s", t0.elapsed().as_secs_f64());
+        }
+        let mn = |v: &[f64]| v.iter().copied().fold(f64::MAX, f64::min);
+        let mx = |v: &[f64]| v.iter().copied().fold(f64::MIN, f64::max);
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        for (k, lc) in lcsv.iter().enumerate() {
+            md.push_str(&format!(
+                "\n#### {} — driver h = {h} mm\n\n| placement | r4 (today) | ρ at r4 peak (r4 cells) | r8 ±8 | r8 ±4 | nested r4+r4 | cells M (r4 / r8 / r8s / nest) | box s (r4 / r8 / r8s / nest) | covered % |\n|---|---|---|---|---|---|---|---|---|\n",
+                lc.label
+            ));
+            md.push_str(&tabs[k]);
+            md.push_str(&format!(
+                "| **min / mean / max** | {} | {:.1} / {:.1} / {:.1} | {} | {} | {} | {} | {} | |\n",
+                {
+                    let v = &per[k][0];
+                    format!("{:+.1} / {:+.1} / {:+.1}", mn(v), mean(v), mx(v))
+                },
+                mn(&rhos[k]),
+                mean(&rhos[k]),
+                mx(&rhos[k]),
+                format!("{:+.1} / {:+.1} / {:+.1}", mn(&per[k][1]), mean(&per[k][1]), mx(&per[k][1])),
+                format!("{:+.1} / {:+.1} / {:+.1}", mn(&per[k][2]), mean(&per[k][2]), mx(&per[k][2])),
+                format!("{:+.1} / {:+.1} / {:+.1}", mn(&per[k][3]), mean(&per[k][3]), mx(&per[k][3])),
+                (0..4).map(|j| format!("{:.2}", mean(&cells[k][j]) / 1e6)).collect::<Vec<_>>().join(" / "),
+                (0..4).map(|j| format!("{:.1}", mean(&secs[k][j]))).collect::<Vec<_>>().join(" / ")
+            ));
+            for (j, v) in VARS.iter().enumerate() {
+                rows.i(&format!("{tag}.{}.h{h}.{v}.min_pct", lc.key), mn(&per[k][j]));
+                rows.i(&format!("{tag}.{}.h{h}.{v}.max_pct", lc.key), mx(&per[k][j]));
+                rows.i(&format!("{tag}.{}.h{h}.{v}.mean_cells", lc.key), mean(&cells[k][j]));
+                rows.i(&format!("{tag}.{}.h{h}.{v}.mean_s", lc.key), mean(&secs[k][j]));
+            }
+        }
+        if !inside_all {
+            md.push_str("\n⚠ = the nested box reached within one r4 cell of the r4 box's boundary (its boundary there is an artificial cut, not the part).\n");
         }
     }
 }
