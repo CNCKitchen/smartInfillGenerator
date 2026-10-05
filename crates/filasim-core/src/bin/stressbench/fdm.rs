@@ -15,7 +15,7 @@
 
 use crate::fem2d::{arc, graded_line, line, BlockMesher, Mesh2};
 use crate::fem3d::{self, ElemSpec, Kind, Quad};
-use crate::geom::{centroid, Part};
+use crate::geom::centroid;
 use crate::metrics::{self, pct};
 use crate::plate3d::{bore_hoop, solve_mesh, Plate};
 use crate::readers::{read, working_mesh, Fields};
@@ -178,7 +178,8 @@ pub fn t9(rows: &mut Rows, md: &mut String, img_dir: &std::path::Path, nu: f64) 
         ];
         let asm = assemble(&part.mesh, &pg, &bcs, None, &s).expect("assemble");
         let (sol, _) = filasim_core::simp::solve_with_eps(&pg, levels, &asm.problem, &s, eps.clone()).expect("solve");
-        let f = Fields::new(&pg, &sol.u, &eps, E0, nu);
+        let mut f = Fields::new(&pg, &sol.u, &eps, E0, nu);
+        f.set_free(&part, &bcs);
         for m in crate::readers::METHODS {
             let st = stat(&read(m, &f, &work, &feature, &opts));
             md.push_str(&format!("| {h} ({:.0}) | {m} | {:.4} | {:+.2} | {:+.2} |\n", w / h, st.max, pct(st.max, rref), pct(st.p999, rref)));
@@ -243,7 +244,8 @@ pub fn hook(rows: &mut Rows, md: &mut String, nu: f64) {
             let s = SolveSettings { e0: E0, nu, tol: 1e-8, max_iter: 4000, ..Default::default() };
             let asm = assemble(&part.mesh, &pg, &bcs, None, &s).expect("assemble");
             let (sol, _) = filasim_core::simp::solve_with_eps(&pg, levels, &asm.problem, &s, eps.clone()).expect("solve");
-            let f = Fields::new(&pg, &sol.u, &eps, E0, nu);
+            let mut f = Fields::new(&pg, &sol.u, &eps, E0, nu);
+            f.set_free(&part, &bcs);
             // Hot-spot face: the CAD face holding the painted max (BC faces
             // excluded), fixed at the coarsest rung and reused down the ladder.
             if hot_face.is_none() {

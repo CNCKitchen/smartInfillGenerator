@@ -631,14 +631,14 @@ pub fn e04(rows: &mut Rows, md: &mut String, img_dir: &std::path::Path, nu: f64)
     let cap0 = geom::face_by_geometry(&case.part, |c| c[0] <= 1e-3);
     let cap1 = geom::face_by_geometry(&case.part, |c| c[0] >= 60.0 - 1e-3);
     let opts = ShellOpts::new(E0, nu, None);
-    let methods = ["painted", "mapT", "nearest", "cells", "shell"];
+    let methods = ["painted", "mapT", "nearest", "cells", "shell", "shellS", "A1u"];
     md.push_str(&format!("\n### E0.4 grid-orientation sweep on the T7 fillet (real import, nu = {nu})\n\n"));
     md.push_str("Signed peak error % (max over the fillet face) per orientation; spread = (max − min) / mean of the PEAK VALUE over the 7 orientations.\n\n");
     let mut imgs = String::new();
     for (lc, load) in [("LC1", ShaftLoad::Axial(1000.0)), ("LC2", ShaftLoad::Shear(50.0))] {
         let rf = shaftcase::reference(&case, load, 3);
         for &h in &[0.5f64, 0.25] {
-            md.push_str(&format!("\n**{lc}, h = {h}**\n\n| orientation | {} |\n|---|---|---|---|---|---|\n", methods.join(" | ")));
+            md.push_str(&format!("\n**{lc}, h = {h}**\n\n| orientation | {} |\n|---|{}\n", methods.join(" | "), "---|".repeat(methods.len())));
             let mut vals: Vec<Vec<f64>> = vec![Vec::new(); methods.len()];
             let mut plot: Vec<Vec<[f64; 2]>> = vec![Vec::new(); 2 * methods.len()];
             for (ai, (an, axis)) in [("z", [0.0, 0.0, 1.0]), ("y", [0.0, 1.0, 0.0])].into_iter().enumerate() {
@@ -659,7 +659,8 @@ pub fn e04(rows: &mut Rows, md: &mut String, img_dir: &std::path::Path, nu: f64)
                     let bcs = vec![BcSpec { kind: BcKind::Fixed, tris: fixed }, BcSpec { kind, tris: tip }];
                     let grid = VoxelGrid::voxelize(&part.mesh, h);
                     let sv = shaftcase::solve(&part, grid, 0.0, &bcs, nu);
-                    let f = Fields::new(&sv.grid, &sv.u, &sv.grid.scale, E0, nu);
+                    let mut f = Fields::new(&sv.grid, &sv.u, &sv.grid.scale, E0, nu);
+                    f.set_free(&part, &bcs);
                     let work = working_mesh(&part);
                     let feature: Vec<usize> = (0..work.mesh.tris.len()).filter(|&i| work.face[i] == case.fillet_face).collect();
                     let mut cols = Vec::new();
@@ -694,7 +695,7 @@ pub fn e04(rows: &mut Rows, md: &mut String, img_dir: &std::path::Path, nu: f64)
                 sp.push(format!("{spread:.1} %"));
             }
             md.push_str(&format!("| **spread** | {} |\n", sp.join(" | ")));
-            let colors: [[u8; 3]; 5] = [[200, 0, 0], [0, 110, 220], [230, 130, 0], [120, 120, 120], [140, 0, 180]];
+            let colors: [[u8; 3]; 7] = [[200, 0, 0], [0, 110, 220], [230, 130, 0], [120, 120, 120], [140, 0, 180], [0, 160, 0], [0, 170, 170]];
             let mut series = Vec::new();
             let labels: Vec<String> = methods.iter().flat_map(|m| [format!("{} ABOUT Z", m.to_uppercase()), format!("{} ABOUT Y", m.to_uppercase())]).collect();
             for (k, _) in methods.iter().enumerate() {
@@ -770,14 +771,14 @@ pub fn e06(rows: &mut Rows, md: &mut String, nu: f64) {
     }
     let opts = ShellOpts::new(E0, nu, None);
     md.push_str(&format!("\n### E0.6 shell sensitivity to the tessellation (T7, nu = {nu}; one solve on the auto import per h, every tessellation READS it)\n\n"));
-    md.push_str("| tessellation | fillet tris | mean meridional edge | mean circumf. edge | rows across fillet | LC | h | edge/h (shell) | shell % | shell p99.9 % | painted % |\n|---|---|---|---|---|---|---|---|---|---|---|\n");
+    md.push_str("| tessellation | fillet tris | mean meridional edge | mean circumf. edge | rows across fillet | LC | h | edge/h (shell) | shell % | shell p99.9 % | painted % | A1u % |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n");
     for (lc, load) in [("LC2", ShaftLoad::Shear(50.0)), ("LC1", ShaftLoad::Axial(1000.0))] {
         let rf = shaftcase::reference(&case, load, 3);
         let bcs = shaftcase::bcs_for(&case.part, 60.0, load);
         for &h in &[0.5f64, 0.25, 0.125] {
             let grid = VoxelGrid::voxelize(&case.part.mesh, h);
             let sv = shaftcase::solve(&case.part, grid, 0.0, &bcs, nu);
-            let f = Fields::new(&sv.grid, &sv.u, &sv.grid.scale, E0, nu);
+            let mut f = Fields::new(&sv.grid, &sv.u, &sv.grid.scale, E0, nu);
             for (name, part) in &variants {
                 let ff = if name.starts_with("synthetic") { 3 } else { geom::face_by_geometry(part, |c| (30.02..=30.98).contains(&c[0])) };
                 let work = working_mesh(part);
@@ -790,15 +791,29 @@ pub fn e06(rows: &mut Rows, md: &mut String, nu: f64) {
                 let pk = peak(&sh);
                 let p999 = crate::metrics::percentile(&vals, 0.999);
                 let pa = peak(&read("painted", &f, &work, &feature, &opts));
-                let sq = filasim_core::surfshell::shell_stress(&f.grid, &f.u, &f.active, &ftris, &opts);
+                // Traction-free = everything but the two end caps (the BC faces).
+                f.free = Some(
+                    work.mesh
+                        .tris
+                        .iter()
+                        .map(|t| {
+                            let x = crate::geom::centroid(t)[0];
+                            x > 1e-3 && x < 60.0 - 1e-3
+                        })
+                        .collect(),
+                );
+                let pu = peak(&read("A1u", &f, &work, &feature, &opts));
+                let sq =filasim_core::surfshell::shell_stress(&f.grid, &f.u, &f.active, &ftris, &opts);
                 md.push_str(&format!(
-                    "| {name} | {} | {mer:.3} | {circ:.3} | {rows_across:.1} | {lc} | {h} | {:.2} | {:+.1} | {:+.1} | {:+.1} |\n",
+                    "| {name} | {} | {mer:.3} | {circ:.3} | {rows_across:.1} | {lc} | {h} | {:.2} | {:+.1} | {:+.1} | {:+.1} | {:+.1} |\n",
                     feature.len(),
                     sq.quality.edge_h_mean,
                     pct(pk, rf.s1),
                     pct(p999, rf.s1),
-                    pct(pa, rf.s1)
+                    pct(pa, rf.s1),
+                    pct(pu, rf.s1)
                 ));
+                rows.i(&format!("E0.6.{}.{lc}.h{h}.A1u_pct", name.replace(' ', "_")), pct(pu, rf.s1));
                 let key = format!("E0.6.{}.{lc}.h{h}", name.replace(' ', "_"));
                 rows.i(&format!("{key}.shell_pct"), pct(pk, rf.s1));
                 rows.i(&format!("{key}.shell_p999_pct"), pct(p999, rf.s1));

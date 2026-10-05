@@ -18,6 +18,8 @@
 //! Flags common to all commands: `--save <tsv>` / `--check <tsv>` (regbench
 //! contract: Q rows fail past `--tol`, I rows never fail).
 
+mod a1;
+mod a1u;
 mod axiref;
 mod cavity;
 mod e0;
@@ -34,6 +36,7 @@ mod reliability;
 mod render;
 mod shaftcase;
 mod smooth;
+mod stage1;
 mod tsv;
 
 use tsv::Rows;
@@ -57,6 +60,71 @@ fn main() {
             refs_shaft(&mut rows, max_level);
         }
         "shaft" => cmd_shaft(&args, &mut rows),
+        "a1shaft" => {
+            use a1::A1Params as P;
+            let hs: Vec<f64> = list_arg(&args, "--h", "0.5,0.25,0.125").iter().map(|s| s.parse().unwrap()).collect();
+            let lcs = list_arg(&args, "--lc", "tension");
+            let d = P::spec_initial();
+            let cone = |deg: f64| deg.to_radians().cos();
+            let v: Vec<(String, P)> = vec![
+                ("beta 0".into(), P { beta: 0.0, ..d }),
+                ("cone 30 c1 b1".into(), P { colloc_cos: cone(30.0), sigma_c: 1.0, beta: 1.0, ..d }),
+            ];
+            use a1u::A1uParams as U;
+            let du = U::initial();
+            let uv = a1u_round2();
+            let mut md = String::new();
+            for cid in positional(&args) {
+                let Some(case) = shaft_case(&cid, 0.3) else { continue };
+                for (lc, load) in case.loads.iter().filter(|(n, _)| lcs.iter().any(|x| x == n)) {
+                    shaftcase::a1_variants(&case, lc, *load, &hs, &v, &uv, &mut md);
+                }
+            }
+            print!("{md}");
+            write_out(&format!("a1shaft_{}.md", positional(&args).join("_")), &md);
+        }
+        "a1sweep" => {
+            use a1::A1Params as P;
+            let d = P::spec_initial();
+            let round = positional(&args).first().cloned().unwrap_or_else(|| "1".into());
+            let g = P { sigma_c: 1.5, rank_quad: 0.5, ..d };
+            let v2: Vec<(String, P)> = vec![
+                ("default (round 1)".into(), d),
+                ("sigma_c 1".into(), P { sigma_c: 1.0, ..d }),
+                ("sigma_c 1.5".into(), P { sigma_c: 1.5, ..d }),
+                ("sigma_c 2.5".into(), P { sigma_c: 2.5, ..d }),
+                ("rank 0.5".into(), P { rank_quad: 0.5, ..d }),
+                ("c1.5 k0.5".into(), g),
+                ("c1.5 k0.5 beta 1".into(), P { beta: 1.0, ..g }),
+                ("c1.5 k0.5 beta 100".into(), P { beta: 100.0, ..g }),
+                ("c1.5 k0.5 depth 2".into(), P { clean_depth: 2, ..g }),
+                ("c1.5 k0.5 reach 3".into(), P { reach: 3.0, ..g }),
+                ("c1.5 k0.5 reach 3 w3".into(), P { reach: 3.0, sigma_w: 3.0, ..g }),
+                ("c1 k0.5 b100 r3".into(), P { sigma_c: 1.0, beta: 100.0, reach: 3.0, ..g }),
+            ];
+            let v1: Vec<(String, P)> = vec![
+                ("default QEC b10 d1 r2 w1.5".into(), d),
+                ("QE (no compat)".into(), P { compat: false, ..d }),
+                ("Q (no eq, no compat)".into(), P { equilibrium: false, compat: false, ..d }),
+                ("LE linear".into(), P { quad: false, ..d }),
+                ("L linear, no eq".into(), P { quad: false, equilibrium: false, ..d }),
+                ("beta 0".into(), P { beta: 0.0, ..d }),
+                ("beta 1".into(), P { beta: 1.0, ..d }),
+                ("beta 100".into(), P { beta: 100.0, ..d }),
+                ("beta 1000".into(), P { beta: 1000.0, ..d }),
+                ("depth 0 (first layer in)".into(), P { clean_depth: 0, ..d }),
+                ("depth 2".into(), P { clean_depth: 2, ..d }),
+                ("reach 1.5".into(), P { reach: 1.5, ..d }),
+                ("reach 3".into(), P { reach: 3.0, ..d }),
+                ("sigma_w 1".into(), P { sigma_w: 1.0, ..d }),
+                ("sigma_w 3".into(), P { sigma_w: 3.0, ..d }),
+                ("no projection".into(), P { project: false, ..d }),
+            ];
+            let v = if round == "2" { v2 } else { v1 };
+            let mut md = String::new();
+            smooth::a1_sweep(&mut rows, &mut md, &v);
+            write_out(&format!("a1_sweep{round}.md"), &md);
+        }
         "e0" => cmd_e0(&args, &mut rows),
         "plate" => cmd_plate(&args, &mut rows),
         "cases" => cmd_cases(&args, &mut rows),
@@ -70,6 +138,59 @@ fn main() {
             std::fs::write(path.join("reliability.md"), md).expect("write md");
         }
         "t1debug" => smooth::t1_debug(),
+        "t2debug" => stage1::t2_debug(),
+        "a1cost" => {
+            let mut md = String::new();
+            stage1::a1u_cost(&mut rows, &mut md);
+            print!("{md}");
+        }
+        "s1box" => {
+            let mut md = String::new();
+            let ids = positional(&args);
+            let ids = if ids.is_empty() { vec!["T7real".to_string()] } else { ids };
+            for id in &ids {
+                let Some(case) = shaft_case(id, 0.3) else { continue };
+                let hcs: Vec<f64> = if id.starts_with("T8") { vec![0.4] } else { vec![0.5, 0.25] };
+                stage1::box_a1u(&mut rows, &mut md, &case, &hcs);
+            }
+            print!("{md}");
+            write_out(&format!("stage1_box_{}.md", ids.join("_")), &md);
+        }
+        "a1u" => {
+            use a1u::A1uParams as U;
+            let d = U::initial();
+            let _ = d;
+            let v = a1u_round2();
+            let mut md = String::new();
+            smooth::a1u_check(&mut md, &v);
+            write_out("a1u_t1.md", &md);
+        }
+        "a1exact" => {
+            use a1::A1Params as P;
+            let d = P::spec_initial();
+            let cone = 30f64.to_radians().cos();
+            let v: Vec<(String, P)> = vec![
+                ("default b10".into(), d),
+                ("beta 0".into(), P { beta: 0.0, ..d }),
+                ("beta 1".into(), P { beta: 1.0, ..d }),
+                ("beta 100".into(), P { beta: 100.0, ..d }),
+                ("cone30 c1 b10".into(), P { colloc_cos: cone, sigma_c: 1.0, ..d }),
+                ("cone30 c1 b100".into(), P { colloc_cos: cone, sigma_c: 1.0, beta: 100.0, ..d }),
+                ("no eq/compat b10".into(), P { equilibrium: false, compat: false, ..d }),
+                ("no eq/compat b0".into(), P { equilibrium: false, compat: false, beta: 0.0, ..d }),
+                ("linear E b10".into(), P { quad: false, ..d }),
+            ];
+            let mut md = String::new();
+            smooth::a1_exact_check(&mut md, &v);
+            print!("{md}");
+            write_out("a1_exact.md", &md);
+        }
+        "a1audit" => {
+            let mut md = String::new();
+            smooth::a1_data_audit(&mut md);
+            print!("{md}");
+            write_out("a1_audit.md", &md);
+        }
         _ => {
             eprintln!("usage: stressbench <ref-validate|ref-shaft|shaft> [--save tsv | --check tsv]");
             std::process::exit(2);
@@ -215,8 +336,6 @@ pub fn out_dir() -> std::path::PathBuf {
 
 /// Status-quo ladders on the stepped shafts.
 fn cmd_shaft(args: &[String], rows: &mut Rows) {
-    use axiref::{Shaft, ShaftLoad};
-    use shaftcase::ShaftCase;
     let hs: Vec<f64> = list_arg(args, "--h", "1,0.5,0.25,0.125").iter().map(|s| s.parse().unwrap()).collect();
     let lcs = list_arg(args, "--lc", "LC1,LC2,LC3,tension,bending");
     let nu: f64 = arg_value(args, "--nu").and_then(|v| v.parse().ok()).unwrap_or(0.3);
@@ -224,52 +343,10 @@ fn cmd_shaft(args: &[String], rows: &mut Rows) {
     if cases.is_empty() {
         cases = vec!["T7real".into(), "T7syn".into()];
     }
-    let t7 = Shaft { rb: 6.0, rs: 3.0, rf: 1.0, zs: 30.0, len: 60.0 };
-    let t7_loads = vec![
-        ("LC1", ShaftLoad::Axial(1000.0)),
-        ("LC2", ShaftLoad::Shear(50.0)),
-        ("LC3", ShaftLoad::Torque(1000.0)),
-    ];
     let img_dir = out_dir().join("stressbench-img");
     let mut md = String::new();
     for cid in &cases {
-        let case = match cid.as_str() {
-            "T7real" => {
-                let Some(part) = geom::load_krsh("roundbar.bin") else {
-                    eprintln!("roundbar.bin missing: node web/scripts/tessellate-step.mjs roundbarwithstep.step roundbar.bin");
-                    continue;
-                };
-                let ff = geom::face_by_geometry(&part, |c| (30.02..=30.98).contains(&c[0]));
-                ShaftCase { id: cid.clone(), shaft: t7, part, fillet_face: ff, nu, loads: t7_loads.clone() }
-            }
-            "T7syn" => {
-                let part = geom::shaft(6.0, 3.0, 1.0, 30.0, 60.0, 240, 64, 0.0);
-                ShaftCase { id: cid.clone(), shaft: t7, part, fillet_face: 3, nu, loads: t7_loads.clone() }
-            }
-            s if s.starts_with("T8r") => {
-                // T8 D/d = 1.5 family through the meshStep path:
-                // scripts/stressbench/gen-shaft-step.mjs → tessellate-step.mjs.
-                let rf: f64 = s[3..].parse().unwrap();
-                let Some(part) = geom::load_krsh(&format!("target/stressbench-geom/t8_r{}.bin", &s[3..])) else {
-                    eprintln!("t8 geometry missing (see docs/stressbench-results.md §0)");
-                    continue;
-                };
-                let (zs, len) = (20.0, 50.0);
-                let ff = geom::face_by_geometry(&part, |c| (zs + 0.02 * rf..=zs + 0.98 * rf).contains(&c[0]));
-                ShaftCase {
-                    id: cid.clone(),
-                    shaft: Shaft { rb: 7.5, rs: 5.0, rf, zs, len },
-                    part,
-                    fillet_face: ff,
-                    nu,
-                    loads: vec![("tension", ShaftLoad::Axial(1000.0)), ("bending", ShaftLoad::Moment(10000.0))],
-                }
-            }
-            other => {
-                eprintln!("unknown shaft case {other}");
-                continue;
-            }
-        };
+        let Some(case) = shaft_case(cid, nu) else { continue };
         let vol = geom::signed_volume(&case.part.mesh);
         println!("\n=== {} : {} tris, volume {:.2} mm^3, fillet face {} ({} tris) ===",
             case.id, case.part.mesh.tris.len(), vol, case.fillet_face,
@@ -487,4 +564,74 @@ fn cmd_cases(args: &[String], rows: &mut Rows) {
     let path = out_dir().join("stressbench-out");
     let _ = std::fs::create_dir_all(&path);
     std::fs::write(path.join(format!("cases_{}.md", which.join("_"))), md).expect("write md");
+}
+
+/// Write one run's markdown to `docs/stressbench-out/<name>`.
+pub fn write_out(name: &str, md: &str) {
+    let path = out_dir().join("stressbench-out");
+    std::fs::create_dir_all(&path).ok();
+    std::fs::write(path.join(name), md).expect("write md");
+    println!("wrote docs/stressbench-out/{name}");
+}
+
+/// The stepped-shaft cases by id: T7real (meshStep import of the repo STEP),
+/// T7syn (synthetic), T8r<r> (generated STEP through meshStep).
+fn shaft_case(cid: &str, nu: f64) -> Option<shaftcase::ShaftCase> {
+    use axiref::{Shaft, ShaftLoad};
+    use shaftcase::ShaftCase;
+    let cid = cid.to_string();
+    let t7 = Shaft { rb: 6.0, rs: 3.0, rf: 1.0, zs: 30.0, len: 60.0 };
+    let t7_loads = vec![
+        ("LC1", ShaftLoad::Axial(1000.0)),
+        ("LC2", ShaftLoad::Shear(50.0)),
+        ("LC3", ShaftLoad::Torque(1000.0)),
+    ];
+    let case = match cid.as_str() {
+        "T7real" => {
+            let Some(part) = geom::load_krsh("roundbar.bin") else {
+                eprintln!("roundbar.bin missing: node web/scripts/tessellate-step.mjs roundbarwithstep.step roundbar.bin");
+                return None;
+            };
+            let ff = geom::face_by_geometry(&part, |c| (30.02..=30.98).contains(&c[0]));
+            ShaftCase { id: cid.clone(), shaft: t7, part, fillet_face: ff, nu, loads: t7_loads.clone() }
+        }
+        "T7syn" => {
+            let part = geom::shaft(6.0, 3.0, 1.0, 30.0, 60.0, 240, 64, 0.0);
+            ShaftCase { id: cid.clone(), shaft: t7, part, fillet_face: 3, nu, loads: t7_loads.clone() }
+        }
+        s if s.starts_with("T8r") => {
+            // T8 D/d = 1.5 family through the meshStep path:
+            // scripts/stressbench/gen-shaft-step.mjs → tessellate-step.mjs.
+            let rf: f64 = s[3..].parse().unwrap();
+            let Some(part) = geom::load_krsh(&format!("target/stressbench-geom/t8_r{}.bin", &s[3..])) else {
+                eprintln!("t8 geometry missing (see docs/stressbench-results.md §0)");
+                return None;
+            };
+            let (zs, len) = (20.0, 50.0);
+            let ff = geom::face_by_geometry(&part, |c| (zs + 0.02 * rf..=zs + 0.98 * rf).contains(&c[0]));
+            ShaftCase {
+                id: cid.clone(),
+                shaft: Shaft { rb: 7.5, rs: 5.0, rf, zs, len },
+                part,
+                fillet_face: ff,
+                nu,
+                loads: vec![("tension", ShaftLoad::Axial(1000.0)), ("bending", ShaftLoad::Moment(10000.0))],
+            }
+        }
+        other => {
+            eprintln!("unknown shaft case {other}");
+            return None;
+        }
+    };
+    Some(case)
+}
+
+/// A1u round-2 candidates, graded on BOTH tuning cases (T1, T8 r/d 0.2).
+fn a1u_round2() -> Vec<(String, a1u::A1uParams)> {
+    use a1u::A1uParams as U;
+    let d = U::initial();
+    vec![
+        ("locked (occ4 adapt0.3 [2.5,4.5])".into(), U::locked()),
+        ("locked + tavg 0.75 if rho >= 8 ring (final)".into(), U::default()),
+    ]
 }

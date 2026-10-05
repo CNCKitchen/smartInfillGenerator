@@ -219,7 +219,8 @@ pub fn t5(rows: &mut Rows, md: &mut String, nu: f64) {
         let (pg, levels) = pad_for_levels(&grid, s.max_levels);
         let asm = assemble(&part.mesh, &pg, &bcs, None, &s).expect("assemble");
         let sol = filasim_core::solve_nodes(&pg, levels, &asm.problem, &s).expect("solve");
-        let f = Fields::new(&pg, &sol.u, &pg.scale, E0, nu);
+        let mut f = Fields::new(&pg, &sol.u, &pg.scale, E0, nu);
+        f.set_free(&part, &bcs);
         let mut res = Vec::new();
         for m in crate::readers::METHODS {
             let smp = read(m, &f, &work, &feature, &opts);
@@ -319,7 +320,8 @@ pub fn t11(rows: &mut Rows, md: &mut String, nu: f64) {
         let (pg, levels) = pad_for_levels(&grid, s.max_levels);
         let asm = assemble(&part.mesh, &pg, &bcs, None, &s).expect("assemble");
         let sol = filasim_core::solve_nodes(&pg, levels, &asm.problem, &s).expect("solve");
-        let f = Fields::new(&pg, &sol.u, &pg.scale, E0, nu);
+        let mut f = Fields::new(&pg, &sol.u, &pg.scale, E0, nu);
+        f.set_free(&part, &bcs);
         for (k, m) in crate::readers::METHODS.iter().enumerate() {
             let smp = read(m, &f, &work, &feature, &opts);
             let st = stat(&smp);

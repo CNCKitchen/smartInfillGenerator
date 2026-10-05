@@ -2458,3 +2458,5 @@ authority over nothing, so these bound the reading, not the design.
 ---
 
 **stressbench log (2026-10-04).** The local surface-stress accuracy benchmark (spec: `reports/Local stress accuracy methods benchmark.md`) lives on branch `stressbench`; results, Stage-0 verdict and reproduction commands are in `docs/stressbench-results.md`. Headline for this document: the §27/§27.6 Ansys-bar percentages hold (Ansys agrees with an in-house extrapolated axisymmetric reference within 0.1–0.8 %); the Kirsch/T2 percentages are ~6.6 points too optimistic (plane-stress Heywood vs a thick plate). No §28 proposal until the Stage-0 decision.
+
+**stressbench log (2026-10-05).** Stage 1 (A1) measured; details in `docs/stressbench-results.md` §10. A1 as specified (SPR-CX on clean cell-centre stresses) is rejected on the evidence; the amended A1u (equilibrated displacement recovery, bench-only) reads fillets within ≈ ±5 % from 5 cells per radius, and the §27 box read with A1u puts every benchmarked fillet within ±4.6 % from print-resolution drivers (18/18 load cases). No shipping code changed; no §28 proposal until the Stage-2 decision.

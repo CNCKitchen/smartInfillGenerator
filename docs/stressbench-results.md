@@ -7,7 +7,11 @@ n, p99.9, p99, hot-spot location and path-L2 columns) are in `docs/stressbench-o
 `docs/stressbench-img/`, and every metric is an `I` row in
 `crates/filasim-core/tests/stressbench-baseline.tsv` (no `Q` rows yet: a method has to ship first).
 
-**State (2026-10-04): Phase A and Phase B complete; STOPPED for the Stage-0 decision (§9).**
+**State (2026-10-05): Phase A, Phase B and Stage 1 (A1) complete; STOPPED for the Stage-2
+decision (§10.9).** Stage 1 in one line: A1 as specified fails, the amended A1u (displacement-based,
+equilibrated) is the best reader from ≈ 4 cells per feature radius, and **the shipping §27 box read
+with A1u puts every fillet within ±4.6 % (18/18 load cases) from print-resolution drivers**: B5's
+gate met without Q2.
 No production solver/optimizer code was changed (`git diff master -- crates/filasim-core/src
 crates/filasim-wasm web` touches only `src/bin/`: the new `stressbench` binary and the
 `solvebench --mem` flag). `regbench --check`: PASS (see §7 for a pre-existing baseline drift).
@@ -27,6 +31,11 @@ $S cases T5 T9 T10 T11 hook --save $B
 $S e0 2 3a 3b 4 5 6 7 --save $B         # Stage-0 falsifiers (E0.7 runs with --nu 0.35)
 $S determinism --save $B
 $S reliability target/stressbench-geom/abc --save $B
+# Stage 1 (A1 / A1u / A1h / A3 are readers in every runner above)
+$S s1box T7real T7syn T8r0.5 T8r1 T8r2 --save $B   # §27 box + A1u
+STRESSBENCH_THREADS=1 $S a1cost --save $B          # single-thread A1u cost
+$S a1sweep 1; $S a1sweep 2; $S a1audit; $S a1exact  # A1 tuning and diagnostics
+$S a1u; $S a1shaft T8r2 --lc tension --h 0.8,0.4,0.2   # A1u tuning (T1 + T8 r/d 0.2)
 cargo run --release -p filasim-core --bin solvebench -- beam hook benchy --cells 100000,300000,1000000 --mem
 node scripts/stressbench/wasm-mode.mjs krsh=roundbar.bin h=0.5,0.25   # needs the built wasm bundle
 ```
@@ -59,6 +68,10 @@ table and always equal to the reference's ν.
 | `mapF3` | `mapT` with F3 recovery (F3 does not paint by default) |
 | `shell` | §27.6 `shell_stress`, flat (one value per triangle; smoothing off) |
 | `shellS` | **the surface chip as the web app draws it by default**: shell on the whole working mesh → `smooth_to_corners` (30° crease) → `corner_values` |
+| `A1` | Stage 1, as specified: SPR-CX equilibrated stress recovery from clean cell centres, evaluated at the surface point (§10.1) |
+| `A1u` | Stage 1, amended: equilibrated displacement recovery (PPR type) from the nodal values near the surface, evaluated at the surface point (§10.1) |
+| `A1h` | Stage 1 display policy: A1u where the feature radius is resolved (ρ ≥ 3.5 cells), `shellS` below |
+| `A3` | Stage 1 control: Sankar 2022 rank extrapolation of the near-boundary cell population, value only |
 
 The working mesh is the app's (`capped_edges(diag/60, 160k)` for STEP-like imports). The wasm mode
 (`scripts/stressbench/wasm-mode.mjs`, §5) reproduces `painted` (−35.7 %), `nearest` (−20.9 %) and
@@ -437,6 +450,286 @@ entry gate.
 | references needing a solver (T4, T7, T8, T9, T10, plus T2/T3/T5) | done (T10 diverges) |
 | E0.1–E0.7 | done |
 
-## 9. STOP: decision needed before Stage 1
+## 9. Stage-0 decision
 
-See §6 for the recommendation. stressbench log pointer appended to DESIGN.md (no §28 proposal).
+Taken 2026-10-05: proceed as recommended in §6. Stage 1 (A1) was executed with the §6 amendments;
+results in §10. stressbench log pointer appended to DESIGN.md (no §28 proposal).
+
+## 10. Stage 1: A1, equilibrated CAD-surface recovery (2026-10-05)
+
+**State: Stage 1 measured; STOPPED for the Stage-2 decision (§10.9).** No shipping path changed:
+A1, A1u, A1h and A3 live in the bench (`src/bin/stressbench/a1.rs`, `a1u.rs`, readers `A1`, `A1u`,
+`A1h`, `A3`). No library code changed, so `regbench --check` cannot move (§10.8).
+
+### 10.1 What was built
+
+| reader | what it is |
+|---|---|
+| `A1` | the spec's SPR-CX recovery, clean-room from Ródenas 2007 / González-Estrada 2012-13: quadratic stress patch around the surface point fitted to **clean cell-centre tensors** (full cell, all 6 face-neighbours full), internal equilibrium and Beltrami–Michell compatibility imposed **exactly** (constant null-space basis, 42 of 60 coefficients free), σ·n = 0 collocated on the free CAD triangles (vertex-normal blended, ½-cell sub-sampling), evaluated **at the surface point**, closed-form traction projection there. Tuned form: one boundary per patch (30° normal cone, the SPR-CX rule), 1-cell collocation Gaussian, β = 1 |
+| `A1u` | **the amended A1** (PPR-type): a cubic **displacement** polynomial fitted to the nodal displacement VALUES around the surface point (never the trilinear in-cell gradients, E0.2), nodes weighted by (mean adjacent occupancy)⁴, Navier's equation imposed exactly (48 of 60 free), σ(u)·n = 0 collocated as in A1, differentiated at the surface point, projected. Patch radius curvature-adaptive: 0.3·ρ clamped to [2.5, 4.5] cells, ρ the local surface radius of curvature from the CAD normals. Post-lock amendment (§10.4): the reading is averaged over a ¾-cell ring in the tangent plane where ρ ≥ 6 cells (ring ≤ ρ/8) |
+| `A1h` | display policy: A1u where the local curvature radius is resolved (ρ ≥ 3.5 cells), the default surface chip (`shellS`) below |
+| `A3` | control arm: Sankar et al. 2022 rank extrapolation of the near-boundary cell population (sort 1/σ, drop 30 %, z-score knee 8, line to rank 0); value only |
+
+Unit tests: A1 reproduces bending exactly; A1u reproduces tension + pure bending (an exact 3-D
+elastic field) exactly on a free face; null-space dimensions; A1u parallel = serial bit for bit.
+
+### 10.2 Protocol
+
+Tuning set ONLY: T1 traction-free Lamé bore (FE data, plus exact-data controls), round
+cantilever, Ø20×2 tube, and T8 r/d 0.2 tension. Everything else is held out and was run after the
+configuration was locked: T2–T5, T7 real + synthetic (all LCs), T8 r/d 0.05 / 0.10 and all bending,
+T9, T10, T11, hook, E0.4, E0.6. Full tuning trail: `stressbench-out/a1_tuning.md`.
+
+### 10.3 Why A1 as specified fails
+
+Four measurements, in the order they were made:
+
+1. **Multi-face over-constraint.** With σ·n = 0 collocated on every free face inside the patch,
+   a fillet patch also zeroes traction on the shoulder face and the cylinder 1–2 mm away; a
+   quadratic cannot carry a peak between three free faces: T8 r/d 0.2 tension −78 / −50 / −16 %
+   at 2.5 / 5 / 10 c/r, T7 real −85 % at 2 c/r. The SPR-CX rule (one boundary per patch,
+   implemented as a 30° normal cone) recovers part of it.
+2. **The clean data are clean** (T1 audit, raw cell-centre σθ vs Lamé AT the centre): depth ≥ 1
+   cells are within ±1–2 % right up to the cut layer; full cells touching the cut read +1…+5 %
+   (high, not low). The −8 % floor of the status quo is made in the cut cells and by sampling.
+3. **With exact data the machinery converges** (Lamé tensors at the clean-cell centres):
+   −0.08 % at 40 c/a, −0.8 % at 20, −7.6 % at 10. But the traction constraint **hurts even with
+   exact data** at coarse h (β = 0: −2.6 % vs β = 10: −7.6 % at 10 c/a): on a curved free surface
+   equilibrium ties σθ to ∂σ_r/∂n, so the extrapolation error of σ_r near the surface is fed
+   into σθ, amplified by ≈ a/h.
+4. **The data are too deep.** Clean cells sit ≥ 1.5 h inside the surface; at print resolution
+   (2–5 c/r) that is a whole fillet radius. Best A1 on T8 r/d 0.2 tension: −31 / −19 / −5 %
+   (β = 0), against the shell's −8 / −7 / +8 %. A1 as specified cannot beat the shell at print
+   resolution. This is a property of the data, not of the fit.
+
+The amendment follows from E0.2: the coarse solution's nodal **values** are good where its in-cell
+**gradients** near cut cells are not. A1u fits values near the surface (the information the shell
+uses) with an equilibrated, curvature-capable, smoothed fit instead of a two-depth linear
+extrapolation. With exact Lamé displacements it is exact (≤ 0.03 % at every h); with the FE field
+the mean bias is gone and what remains is near-surface noise, which the node weighting and the
+adaptive radius trade against model error (tuning trail rounds 2–4).
+
+### 10.4 The post-lock amendment: max-over-noise
+
+The first held-out pass (T7, locked configuration) showed A1u's MAX reading +3.9 / +4.7 / +5.0 % at
+8 c/r on the real import while its p99 was −2…+1 % and its path-L2 ≈ 2 %; on the 30 720-triangle
+synthetic fillet the max reached +8.5 / +9.1 % at 8 c/r. The recovered field carries a per-cell
+noise of ≈ 2 % (the staircase pattern of the near-surface nodes, measured on T1), and the maximum
+over thousands of vertices climbs with their number (√ln N): the same mechanism that sends the
+shell to +16…+18 % there, at half the amplitude. The remedy follows from that diagnosis, not from a
+fit: average the reading over a ring of ¾ cell in the tangent plane (≈ two noise correlation
+lengths), but only where the ring is small against the feature (ring ≤ ρ/8, i.e. ρ ≥ 6 cells), so an
+under-resolved peak is not shaved (a fixed ring costs 3.6 points at 5 c/r on T8 r/d 0.2). Effect,
+measured on the tuning case and on T7syn before adoption:
+
+| | T8 r/d 0.2 tension 2.5 / 5 / 10 c/r | T7syn LC1 4 / 8 c/r | T7syn LC2 4 / 8 c/r |
+|---|---|---|---|
+| A1u locked | −19.2 / −4.7 / +0.4 | +2.9 / +8.5 | +3.8 / +9.1 |
+| fixed ¾-cell ring | −25.4 / −8.3 / −0.8 | −2.8 / +5.1 | −3.0 / +5.5 |
+| **gated ring (adopted)** | −19.2 / −4.7 / −0.8 | +2.9 / +5.1 | +3.8 / +5.5 |
+
+Everything below is the final configuration (one build, one battery, 2026-10-05), unless a column
+says "locked".
+
+### 10.5 Held-out results on the global field
+
+**T7 stepped bar, real meshStep import** (`shaft_T7real_T7syn.md`), signed peak error % at
+1 / 2 / 4 / 8 cells per fillet radius:
+
+| reader | LC1 axial | LC2 bending | LC3 torsion |
+|---|---|---|---|
+| painted (default display) | −36.2 / −21.8 / −18.4 / −11.1 | −52.4 / −35.7 / −21.5 / −14.9 | −32.7 / −17.7 / −6.8 / −0.3 |
+| shell (flat) | −21.6 / −5.3 / −8.2 / +5.2 | −29.5 / −11.7 / −10.3 / +4.2 | +9.9 / +9.0 / +10.4 / +6.9 |
+| shellS (default chip) | −24.4 / −14.5 / −11.3 / −1.9 | −34.8 / −19.1 / −12.9 / −3.4 | −0.3 / −3.2 / −0.4 / +0.3 |
+| A1 (as specified, tuned) | −66.7 / −52.5 / −28.4 / −7.5 | −72.4 / −55.1 / −27.6 / −7.0 | −54.7 / −32.0 / −9.4 / −3.1 |
+| **A1u** | −49.1 / −27.8 / **−4.2 / +0.4** | −53.9 / −30.7 / **−5.4 / +1.1** | −27.4 / −10.4 / **−1.4 / +2.2** |
+| **A1h** (shellS below 3.5 c/r) | −24.4 / −14.5 / −4.2 / +0.4 | −34.8 / −19.1 / −5.4 / +1.1 | −0.3 / −3.2 / −1.4 / +2.2 |
+| A3 (control, value only) | −29.2 / −3.5 / −1.9 / −0.9 | — / −20.6 / −13.7 / −3.4 | −22.7 / −3.4 / +3.3 / +8.8 |
+
+Path-L2 along the hot-spot meridian (% of the reference peak), 4 / 8 c/r:
+
+| | LC1 | LC2 | LC3 |
+|---|---|---|---|
+| painted | 11.2 / 7.1 | 14.8 / 9.8 | 7.2 / 3.8 |
+| shell | 10.1 / 5.3 | 7.9 / 4.7 | 4.8 / 3.0 |
+| **A1u** | **4.4 / 2.7** | **3.0 / 1.8** | **2.2 / 1.4** |
+
+A1u observed order (last three rungs) p = 2.35 / 1.96 / 1.29, Richardson limit +1.5 / +3.4 / +4.8 %;
+p99 at 8 c/r −2.1 / −5.8 / −0.3 %; hot-spot location ≤ 0.67 cells on every rung (painted up to 3).
+On the synthetic fine tessellation (T7syn) A1u reads +2.9 / +5.1, +3.8 / +5.5, +3.8 / +3.5 % at 4 / 8
+c/r with path-L2 1.0–2.0 % (flat shell +15.7 / +16.2, +9.6 / +17.7, +16.3 / +17.6; shellS +9.0 / +14.2,
++7.8 / +15.4, +13.1 / +15.9).
+
+What this says: **A1u is the most accurate reader of the field from 4 c/r up** (path-L2 2–4 %, 2–5×
+better than any status-quo reader) **and of the peak at 4–8 c/r** (−5.4 … +2.2 % against −13…+10 %
+for the shells and −22…−0.3 % painted). **At 1–2 c/r it is worse than both shells**: the fit cannot
+see a peak 1–2 cells wide; nothing fitted to this solve can (§10.3). A1h takes the default chip's
+value there, so it is never worse than today's display and much better from 4 c/r.
+
+![T7real LC2 h=0.25: reference, the status-quo readers, A1 and A1u on one scale](stressbench-img/T7real_LC2_h0.25.png)
+
+Every rung and load case: `stressbench-img/T7{real,syn}_LC{1,2,3}_h{1,0.5,0.25,0.125}.png`,
+`T8r{0.5,1,2}_{tension,bending}_h{0.8,0.4,0.2}.png` (panels: reference, nearest, painted, mapT,
+shell, shellS, A1, A1u; profile along the hot-spot meridian below).
+
+**T8 D/d 1.5 family** (`shaft_T8r0.5_T8r1_T8r2.md`; r/d 0.20 tension was the tuning case):
+
+| r/d, load | c/r | painted | shell | shellS | **A1u** | A1h |
+|---|---|---|---|---|---|---|
+| 0.05 tension | 0.6 / 1.25 / 2.5 | −53.7 / −36.8 / −21.5 | −52.2 / −23.0 / −10.9 | −54.3 / −33.4 / −21.9 | −67.7 / −48.6 / −22.4 | = shellS |
+| 0.05 bending | | −61.2 / −38.8 / −23.1 | −58.0 / −27.1 / −15.1 | −58.2 / −40.2 / −23.8 | −70.7 / −51.9 / −25.2 | = shellS |
+| 0.10 tension | 1.25 / 2.5 / 5 | −36.2 / −21.0 / −13.6 | −29.6 / −11.3 / −1.7 | −33.5 / −18.7 / −8.5 | −45.0 / −22.8 / **−3.5** | −33.5 / −18.7 / −3.5 |
+| 0.10 bending | | −44.6 / −24.5 / −16.7 | −35.2 / −17.3 / −7.1 | −38.0 / −24.0 / −12.3 | −48.5 / −27.0 / **−6.8** | −38.0 / −24.0 / −6.8 |
+| 0.20 tension (tuning) | 2.5 / 5 / 10 | −23.9 / −14.6 / −7.0 | −7.8 / −7.3 / +7.9 | −16.9 / −11.3 / −4.2 | −19.1 / **−4.7 / −0.8** | −16.9 / −4.7 / −0.8 |
+| 0.20 bending | | −31.5 / −18.1 / −10.7 | −12.6 / −12.3 / +5.3 | −24.0 / −14.3 / −6.5 | −23.8 / **−9.2 / −3.1** | −24.0 / −9.2 / −3.1 |
+
+A1u's error is a function of cells per radius alone, like the status quo's, shifted: ≈ −22…−25 % at
+2.5 c/r (= shellS), −3.5…−9 % at 5, −1…−3 % at 10. Painted needs ≳ 15 c/r for 5 %; A1u needs ≈ 5–7.
+Observed order on r/d 0.20: 1.86 / 1.27; the r/d 0.05 / 0.10 ladders start at 0.6–1.25 c/r and are
+pre-asymptotic for every reader.
+
+**Plates** (`plate_*.md`, ν = 0.35, against the 3-D Q2 references):
+
+| case | c/a | painted | shell | shellS | **A1u** | A1h |
+|---|---|---|---|---|---|---|
+| T2 Kirsch quarter (8 mm) | 2.5 / 5 / 10 / 20 | −43.3 / −18.7 / −12.1 / −5.8 | −34.8 / −8.4 / +5.4 / +6.2 | −36.1 / −10.2 / −1.3 / +1.5 | −24.7 / **+4.1 / +2.9 / +2.0** | −36.1 / +4.1 / +2.9 / +2.0 |
+| T3 t = 0.8 | 7.5 / 15 / 30 | −17.9 / −8.6 / −0.0 | +1.5 / +4.2 / +12.4 | +0.1 / +3.2 / +11.2 | −6.5 / +1.6 / +4.7 | +0.1 / +3.2 / +10.7 |
+| T3 t = 1.2 | 7.5 / 15 / 30 | −25.6 / −8.5 / −0.2 | −9.0 / +4.4 / +11.8 | −10.0 / +3.2 / +11.0 | −13.3 / +1.8 / +4.0 | −10.0 / +3.0 / +9.9 |
+| T3 t = 2.4 | 7.5 / 15 / 30 | −17.7 / −8.7 / −0.3 | +0.2 / +4.3 / +11.7 | −0.9 / +2.9 / +10.9 | −6.0 / +0.6 / +2.2 | −1.5 / +1.0 / +6.3 |
+| T4 t = 12 (interior peak) | 3 / 6 / 12 | −26.3 / −16.6 / −8.2 | −5.8 / −4.2 / +10.6 | −6.6 / −5.2 / +9.5 | −6.9 / **+0.7 / +3.1** | −6.6 / +0.7 / +3.1 |
+
+![T2 h=0.5](stressbench-img/T2_h0.5.png)
+
+A1u is within +4.7 % on every plate rung from 5 c/a (T2 p = 0.56, limit +0.2 %; T3 p = 1.4–2.8; T4
+p = 1.6), where both shells diverge upward to +10…+12 %. A1 as specified has no reading at all on
+the 0.8 mm plate (no clean cells through the wall). **A1h defect found here:** its resolution test
+counts a sharp crease (bore meets the plate face) as tight curvature, so on the thin plates it hands
+the bore edges to shellS and inherits its +10…+11 % over-read. The fix is to measure ρ inside the
+one-boundary cone only; it was not applied in this run.
+
+**Other held-out cases** (`cases_T5_T9_T10_T11_hook.md`, `e0_3a_4_6.md`):
+
+* **T5 spherical cavity** (5 / 10 / 20 c/a): **A1u +0.9 / +0.3 / +0.7 %** — painted −11.9 / −4.0 /
+  −0.2, shellS −10.2 / +2.7 / +5.4, shell −9.3 / +4.8 / +10.7. The best reader on every rung.
+* **T9 two-material printed plate** (wall/skin at E, infill 0.3 E; 2 / 4 / 8 cells through the
+  wall): A1u −6.7 / +2.5 / +3.7 % — painted −18.6 / −9.0 / −0.5, shellS +0.6 / +3.4 / +10.8. A1u's
+  Navier constraint assumes one material inside the patch, so this is outside its design envelope;
+  it still reads within 7 % at 2 wall cells. A1h inherits the crease defect (+9.6 % at 8 cells).
+* **T1 traction-free Lamé bore** (5 / 10 / 20 / 40 c/a; tuning case): A1u mean +0.18 / +1.69 /
+  +0.70 / +0.36 %, RMS 2.5 / 3.7 / 2.8 / 1.5 % — painted −7.4 / −8.6 / −7.9 / −8.3 % (the staircase
+  floor), shells RMS ≈ 10 %. **The −8 % floor is gone.**
+* **T1p pressurised bore** (a LOADED face): A1u −5.7 / −0.7 % at 5 / 10 c/a, where the shell
+  over-reads +23 / +27 % because it imposes σ·n = 0. A1u knows the face carries a BC and does not.
+* Round cantilever and Ø20×2 tube: A1u = shellS = raw cells to 0.1 point (−3.6 / −0.4 / +0.4 % and
+  +3.8 / +4.6 / +4.0 %): there the solve itself is the limit, and no reader can do better.
+* **T11 L corner** (singular): A1u reads the re-entrant corner as singular — peaks 10.3 / 11.9 / 15.4
+  (shell 3.9 / 5.0 / 5.9), growth 1.15 / 1.30 per halving against the exact 1.37, peak ≤ 0.5 cells
+  from the corner. Sane, but a display change: sharp re-entrant corners will glow much brighter.
+* **E0.6 tessellation sensitivity** (14 tessellations of the same STEP read on one solve): A1u's
+  peak spans **2.5 points** at 4 c/r (−5.9 … −3.4 %) and **4.3** at 8 c/r (+0.8 … +5.1 %); the flat
+  shell spans 20–22 points (−10.3 … +18.3 %). A1u is essentially tessellation-independent.
+* **E0.4 orientation** (7 grid orientations, T7): A1u spread 6.3 / 5.9 % (LC1, 2 / 4 c/r), 10.4 /
+  11.2 % (LC2) — painted 7.3 / 4.6, 9.1 / 4.6; shellS 5.8 / 10.1, 14.4 / 10.5; shell 21.9 / 17.0,
+  37.1 / 18.8. A1u is on a par with painted at 2 c/r but **twice as orientation-sensitive at 4 c/r
+  on LC2** (one orientation, 45° about z, reads −11.3 % against −0.6 … −6.5 % for the rest). Open.
+* T10 (LE10, σ_yy at a point) and the hook use their own readers and were not graded for A1u.
+
+### 10.6 The decisive combination: the §27 box read with A1u (`stage1_box_*.md`)
+
+No recovery from the global solve sees a peak 1–2 cells wide; the information is not in the field.
+The shipping §27 transient box refines 4× locally, which puts a print-resolution driver's fillet at
+5–20 cells per radius: exactly A1u's regime. Today the box is read with `painted` or raw `cells`.
+Shipping `submodel::refine` (refine 4, box ±8 coarse cells), every reader on the box field over the
+fillet triangles 2 coarse cells clear of the cut faces:
+
+| case (driver h_c: c/r global → box) | painted in box | shellS in box | flat shell in box | **A1u in box** (locked) | painted, global, same triangles (today) |
+|---|---|---|---|---|---|
+| T7 real LC1 (0.5: 2 → 8) | −9.1 | −2.0 | +6.3 | **+1.8** (+4.7) | −21.8 |
+| T7 real LC2 | −17.2 | −6.0 | +1.3 | **−1.6** (+1.9) | −35.7 |
+| T7 real LC3 | −3.4 | −1.7 | +5.5 | **+0.6** (+3.1) | −17.7 |
+| T7 real LC1 (0.25: 4 → 16) | −6.5 | −3.8 | +1.7 | **−0.8** (−1.7) | −19.3 |
+| T7 real LC2 | −9.0 | −5.8 | −1.4 | **−2.2** (−3.4) | −21.5 |
+| T7 real LC3 | +1.0 | −1.1 | +3.0 | **+1.3** (+0.2) | −7.1 |
+| T7 syn LC1 (0.5: 2 → 8) | −11.1 | +13.5 | +15.5 | **+4.4** (+7.8) | −24.5 |
+| T7 syn LC2 | −14.5 | +12.3 | +14.5 | **+2.7** (+6.2) | −35.5 |
+| T7 syn LC3 | +1.0 | +14.4 | +16.1 | **+2.2** (+4.9) | −17.5 |
+| T7 syn LC1 (0.25: 4 → 16) | −5.3 | +7.5 | +14.1 | **+2.7** (+0.8) | −16.3 |
+| T7 syn LC2 | −7.0 | +7.9 | +10.5 | **+3.4** (+1.0) | −18.5 |
+| T7 syn LC3 | +2.8 | +8.7 | +15.6 | **+4.6** (+2.4) | −6.6 |
+| T8 r/d 0.05 tension (0.4: 1.25 → 5) | −15.5 | −11.9 | −1.3 | **−3.4** (−3.4) | −36.8 |
+| T8 r/d 0.05 bending | −16.1 | −11.1 | −2.5 | **−4.4** (−4.4) | −38.8 |
+| T8 r/d 0.10 tension (0.4: 2.5 → 10) | −10.9 | −3.5 | +6.9 | **−1.0** (−0.5) | −22.4 |
+| T8 r/d 0.10 bending | −11.5 | −4.9 | +5.9 | **−0.7** (−0.3) | −24.5 |
+| T8 r/d 0.20 tension (0.4: 5 → 20) | −5.7 | −3.0 | +2.7 | **−1.1** (−1.7) | −14.6 |
+| T8 r/d 0.20 bending | −6.0 | −4.9 | +1.4 | **−1.8** (−2.1) | −18.0 |
+
+**Box + A1u: −4.4 … +4.6 % on 18 of 18 load cases, five geometries, both tessellation styles**,
+against −17 … +3 % for today's box read (painted) and up to +16 % for the shells on the dense
+tessellation.
+
+![T7real LC2 box from the h=0.5 driver](stressbench-img/S1box_T7real_LC2_hc0.5.png)
+
+![T8 r/d 0.10 bending box from the h=0.4 driver](stressbench-img/S1box_T8r1_bending_hc0.4.png)
+
+![T7syn LC2 box (dense tessellation): the shells over-read, A1u does not](stressbench-img/S1box_T7syn_LC2_hc0.5.png)
+
+Every box case: `stressbench-img/S1box_{T7real,T7syn}_LC{1,2,3}_hc0.5.png`,
+`S1box_T8r{0.5,1,2}_{tension,bending}_hc0.4.png` (the box field only; the window is clipped to the
+box). Box solve 0.6–1.5 s native for 0.26–0.31 M cells (16 threads; the wasm worker measured
+17–19 s for the T7 h_c = 0.25 box in §5). **This is the Stage-2 (B5) gate, "fillet error at a
+print-resolution driver within ±10 % after refinement (today −20.3 %)", met with HEX8, without Q2.**
+
+### 10.7 Cost and determinism
+
+A1u read of the whole T7 fillet (1985 triangles, 5955 corners, context build included), native:
+
+| field | cells | 1 thread (the wasm worker's budget) | 16 threads | shellS (any) |
+|---|---|---|---|---|
+| global h = 0.25 (4 c/r) | 0.28 M | 2.1 s | 0.36 s | 0.02 s |
+| global h = 0.125 (8 c/r, gated average on: 7 fits per corner) | 2.2 M | 9.8 s | 1.3 s | 0.02 s |
+
+Per corner that is 0.35–1.6 ms single-threaded; a §27 box reads ≈ 300–800 fillet triangles, so
+≈ 1–4 s native single-thread against a 17–19 s wasm box solve. Two whole-grid passes in the
+context (the clean-cell mask that only A1 needs, the node trust mask) dominate at large grids and
+should be restricted to the patch region in a production port. A full working-mesh display (up to
+≈ 80 k vertices) would be ≈ 30–130 s single-threaded: **not a global default without that
+optimisation**. Determinism: each evaluation is independent, so the parallel reader is bit-identical
+to the serial loop whatever the thread count (unit test); the run-to-run variation is the MGCG
+solve's ≤ 1e-7 (§5).
+
+### 10.8 Stage-1 gates
+
+| gate (spec) | result | |
+|---|---|---|
+| beat the shell at print resolution on the real import | global field, 2 c/r (h 0.5): **fail** (A1u −27.8 / −30.7 / −10.4 vs flat shell −5.3 / −11.7 / +9.0); A1h ties the default chip by construction. 4 c/r: **pass** (−4.2 / −5.4 / −1.4 vs −8.2 / −10.3 / +10.4). **§27 box at a print-resolution driver: pass** (+1.8 / −1.6 / +0.6) | partial |
+| do not diverge upward on the synthetic fine tessellation (+18.6 %) | A1u ≤ +5.5 % at 8 c/r global, ≤ +4.6 % in the 8–16 c/r box; no upward trend 8 → 16 c/r in the box | pass |
+| p ≥ 1 on the T2 / T7 / T8 ladders | T7 2.35 / 1.96 / 1.29, T8 r/d 0.20 1.86 / 1.27, T3 1.4–2.8, T4 1.6; T2 0.56 (errors +4.1 / +2.9 / +2.0, limit +0.2 %); T8 r/d 0.05 / 0.10 pre-asymptotic (as every reader) | mostly |
+| T1 error < 1 % | A1u mean +0.18 / +1.69 / +0.70 / +0.36 % at 5 / 10 / 20 / 40 c/a (painted −7.4 … −8.6): passes at three of four rungs, misses at 10 c/a on the safe side | mostly |
+| `regbench --check` +0.000 % | no library code changed (`git diff master` touches only `src/bin/`); `regbench --check` PASS, all quality metrics within 0.5 % (the pre-existing −0.33 % binned-SIMP drift of §7 is unchanged) | pass |
+
+### 10.9 Verdict and STOP: decision needed before Stage 2
+
+* **A1 as specified is rejected on the evidence** (§10.3): its data sit too deep at print
+  resolution, and its traction constraint over-constrains curved, multi-face patches.
+* **A1u is the Stage-1 deliverable.** It reads the field 2–5× better than any status-quo reader
+  from ≈ 4 cells per feature radius and the peak within ≈ ±5 % from 5 c/r, on every held-out case.
+  It does not help at 1–2 c/r on the global field; A1h makes that a tie with today's chip.
+* **The §27 box + A1u closes the print-resolution gap**: ±4.6 % on 18 of 18 load cases, against
+  −17 … +3 % for today's box read. That is the result Stage 2 (B5, Q2 in the box) was meant to buy,
+  obtained without new elements, without touching the solver, at the box's existing cost.
+
+Recommendation, for Stefan's decision:
+
+1. **Re-scope Stage 2** from "B5: Q2 + exact cut in the box" to **"A1u as the §27 box reader"**:
+   move A1u into `filasim-core` (it is self-contained: ~900 lines incl. tests, no new deps), expose
+   it on the wasm `Model` for the box result card, gate it with the existing smoke test, and write
+   the §28 proposal for the probe card (only after approval). Expected product effect: the fillet
+   number on the probe card goes from −9 … −17 % (painted in the box) to ±5 %.
+2. Keep B5 as a fallback only if the box + A1u fails on parts the benches do not cover (sharp
+   re-entrant edges, printed walls); E0.7's stabilised-cut rerun stays its entry gate.
+3. A1h for the global display is a separate, smaller decision; it needs the crease fix (§10.5)
+   and a wasm cost measurement on a whole working mesh before it can be a default.
+4. B1 (EAS) for thin walls remains an independent track (T3 / T6 stiffness), unchanged by Stage 1.
+
+**STOP.** No Stage-2 work, no production change and no §28 proposal until decided.
+

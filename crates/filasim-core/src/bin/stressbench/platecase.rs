@@ -208,7 +208,8 @@ pub fn run(id: &str, part: &Part, p: &Plate, nu: f64, hs: &[f64], aligned: bool,
         let (pg, levels) = pad_for_levels(&grid, s.max_levels);
         let asm = assemble(&part.mesh, &pg, &bcs, None, &s).expect("assemble");
         let sol = filasim_core::solve_nodes(&pg, levels, &asm.problem, &s).expect("solve");
-        let f = Fields::new(&pg, &sol.u, &pg.scale, E0, nu);
+        let mut f = Fields::new(&pg, &sol.u, &pg.scale, E0, nu);
+        f.set_free(part, &bcs);
         md.push_str(&format!(
             "\n| {id} h={h} ({:.1} c/a{}) | n | max | err % vs 3-D | err % vs Heywood | p99.9 % | p99 % |\n|---|---|---|---|---|---|---|\n",
             p.a / h,
@@ -262,7 +263,7 @@ pub fn run(id: &str, part: &Part, p: &Plate, nu: f64, hs: &[f64], aligned: bool,
     }
 }
 
-const PANELS: [&str; 5] = ["nearest", "painted", "mapT", "shell", "shellS"];
+const PANELS: [&str; 7] = ["nearest", "painted", "mapT", "shell", "shellS", "A1", "A1u"];
 
 #[allow(clippy::too_many_arguments)]
 pub fn image(f: &Fields, work: &Part, feature: &[usize], opts: &ShellOpts, p: &Plate, rsol: &PlateSol, rref: f64, nu: f64, path: &std::path::Path, title: &str) {
@@ -272,7 +273,7 @@ pub fn image(f: &Fields, work: &Part, feature: &[usize], opts: &ShellOpts, p: &P
     for &i in feature {
         fmask[i] = true;
     }
-    let vals: Vec<Vec<[f64; 3]>> = PANELS.iter().map(|m| surface_values(m, f, &work.mesh, feature, &fmask, opts)).collect();
+    let vals: Vec<Vec<[f64; 3]>> = PANELS.iter().map(|m| surface_values(m, f, work, feature, &fmask, opts)).collect();
     // Reference on a coarse grid (it is smooth), reused for every pixel.
     let (gu, gv) = (60usize, 24usize);
     let mut rg = vec![0.0; (gu + 1) * (gv + 1)];
@@ -302,11 +303,11 @@ pub fn image(f: &Fields, work: &Part, feature: &[usize], opts: &ShellOpts, p: &P
     let pw = 300i64;
     let ph = ((pw as f64) * (v1 - v0) / (u1 - u0)).clamp(60.0, 360.0) as i64;
     let (top, gap) = (40i64, 30i64);
-    let w = 20 + 3 * (pw + 20) + 110;
+    let w = 20 + 4 * (pw + 20) + 110;
     let hgt = top + 2 * (ph + gap) + 20;
     let mut cv = Canvas::new(w as usize, hgt as usize);
     cv.text(20, 10, title, 2, render::BLACK);
-    let panel = |k: i64| Panel { x0: 20 + (k % 3) * (pw + 20), y0: top + gap + (k / 3) * (ph + gap) - 10, w: pw, h: ph, u0, u1, v0, v1 };
+    let panel = |k: i64| Panel { x0: 20 + (k % 4) * (pw + 20), y0: top + gap + (k / 4) * (ph + gap) - 10, w: pw, h: ph, u0, u1, v0, v1 };
     let p0 = panel(0);
     for y in p0.y0..p0.y0 + p0.h {
         for x in p0.x0..p0.x0 + p0.w {

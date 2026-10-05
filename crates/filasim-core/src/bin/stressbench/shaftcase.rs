@@ -118,7 +118,9 @@ pub fn stat(samples: &[Sample]) -> Stat {
             best = (s.v, s.p);
         }
     }
-    Stat { n: samples.len(), max: best.0, p999: percentile(&vals, 0.999), p99: percentile(&vals, 0.99), at: best.1 }
+    // A reader with no finite sample reports NaN, not f64::MIN.
+    let max = if best.0 == f64::MIN { f64::NAN } else { best.0 };
+    Stat { n: samples.len(), max, p999: percentile(&vals, 0.999), p99: percentile(&vals, 0.99), at: best.1 }
 }
 
 fn wrap(a: f64) -> f64 {
@@ -149,7 +151,8 @@ pub fn run_rung(
     let vox = t0.elapsed().as_secs_f64();
     let bcs = bcs_for(&c.part, c.shaft.len, load);
     let sv = solve(&c.part, grid, vox, &bcs, c.nu);
-    let f = Fields::new(&sv.grid, &sv.u, &sv.grid.scale, E0, c.nu);
+    let mut f = Fields::new(&sv.grid, &sv.u, &sv.grid.scale, E0, c.nu);
+    f.set_free(&c.part, &bcs);
     let work = working_mesh(&c.part);
     let feature: Vec<usize> = (0..work.mesh.tris.len()).filter(|&i| work.face[i] == c.fillet_face).collect();
     let opts = ShellOpts::new(E0, c.nu, None);
@@ -175,7 +178,9 @@ pub fn run_rung(
         rfil / h
     ));
     for m in crate::readers::METHODS {
+        let tr0 = Instant::now();
         let smp = if m == "painted" { painted.clone() } else { read(m, &f, &work, &feature, &opts) };
+        rows.i(&format!("{key}.{m}.read_s"), tr0.elapsed().as_secs_f64());
         if smp.is_empty() {
             md.push_str(&format!("| {m} | 0 | - | - | - | - | - | - |\n"));
             continue;
@@ -247,7 +252,7 @@ pub fn run_rung(
     rows.i(&format!("{key}.u_hash"), (metrics::hash_f32(&sv.u) % 1_000_000_007) as f64);
 
     let file = format!("{}_{}_h{}.png", c.id, lc, h).replace(' ', "_");
-    image(c, &f, &work, &feature, &opts, &prof, rf, phi_c, h, &img_dir.join(&file), &format!("{} {lc} h={h}", c.id));
+    image(c, &f, &work, &feature, &opts, &prof, rf, phi_c, h, &img_dir.join(&file), &format!("{} {lc} h={h}", c.id), None);
     md.push_str(&format!("\n![{} {lc} h={h}](stressbench-img/{file})\n", c.id));
     out
 }
@@ -260,7 +265,7 @@ fn path_l2(m: &str, f: &Fields, work: &Part, feature: &[usize], opts: &ShellOpts
     let sf0 = prof.arclen(c.shaft.zs, c.shaft.rs + c.shaft.rf);
     let sf1 = prof.arclen(c.shaft.zs + c.shaft.rf, c.shaft.rs);
     let mut d = Vec::new();
-    if m == "shell" || m.starts_with("cells") {
+    if m == "shell" || m.starts_with("cells") || m.starts_with("A1") || m == "A3" {
         let smp = read(m, f, work, feature, opts);
         let band = 0.75 * f.grid.h / c.shaft.rs;
         for s in smp {
@@ -292,13 +297,13 @@ fn path_l2(m: &str, f: &Fields, work: &Part, feature: &[usize], opts: &ShellOpts
     metrics::rms(&d)
 }
 
-const PANEL_METHODS: [&str; 5] = ["nearest", "painted", "mapT", "shell", "shellS"];
+const PANEL_METHODS: [&str; 7] = ["nearest", "painted", "mapT", "shell", "shellS", "A1", "A1u"];
 
 /// The comparison image: reference + five surface readers on the unrolled
 /// fillet (u = meridional arc length, v = r_small · Δφ), shared banded legend,
 /// peak marker per panel, and a profile plot along the hot-spot meridian.
 #[allow(clippy::too_many_arguments)]
-fn image(
+pub fn image(
     c: &ShaftCase,
     f: &Fields,
     work: &Part,
@@ -310,6 +315,7 @@ fn image(
     h: f64,
     path: &std::path::Path,
     title: &str,
+    clip: Option<([f64; 3], [f64; 3])>,
 ) {
     let rfl = c.shaft.rf;
     let rs = c.shaft.rs;
@@ -322,10 +328,13 @@ fn image(
         [prof.arclen(p[0], rho), rs * wrap(ph - phi_c)]
     };
     // Triangles of the working mesh inside the window (all faces).
+    // A submodel box field only exists inside its box: clip to it.
+    let inside = |c: [f64; 3]| clip.map_or(true, |(lo, hi)| (0..3).all(|d| c[d] >= lo[d] && c[d] <= hi[d]));
     let tris: Vec<usize> = (0..work.mesh.tris.len())
         .filter(|&i| {
-            let q = chart(centroid(&work.mesh.tris[i]));
-            q[0] > u0 - rfl && q[0] < u1 + rfl && q[1] > v0 - rfl && q[1] < v1 + rfl
+            let cc = centroid(&work.mesh.tris[i]);
+            let q = chart(cc);
+            q[0] > u0 - rfl && q[0] < u1 + rfl && q[1] > v0 - rfl && q[1] < v1 + rfl && inside(cc)
         })
         .collect();
     let mut fmask = vec![false; work.mesh.tris.len()];
@@ -333,7 +342,7 @@ fn image(
         fmask[i] = true;
     }
     let vals: Vec<Vec<[f64; 3]>> =
-        PANEL_METHODS.iter().map(|m| surface_values(m, f, &work.mesh, &tris, &fmask, opts)).collect();
+        PANEL_METHODS.iter().map(|m| surface_values(m, f, work, &tris, &fmask, opts)).collect();
     // Colour range: reference minimum in the window .. max(reference, readers).
     let mut lo = f64::MAX;
     for k in 0..=40 {
@@ -365,7 +374,7 @@ fn image(
         }
     };
     let (pw, ph) = (260i64, (260.0 * (v1 - v0) / (u1 - u0)) as i64);
-    let ncol = 3i64;
+    let ncol = 4i64;
     let top = 40i64;
     let gap = 34i64;
     let rows_n = 2i64;
@@ -419,7 +428,7 @@ fn image(
         cv.text(p.x0, p.y0 - 12, &format!("{} {:.2} ({:+.1}%)", m.to_uppercase(), best.0, e), 1, render::BLACK);
     }
     // Fillet extent ticks on every panel.
-    for k in 0..6 {
+    for k in 0..8 {
         let p = panel(k);
         for s in [sf0, sf1] {
             let a = p.px(s, v0);
@@ -438,7 +447,7 @@ fn image(
         let y = pl.px(u0, v)[1];
         cv.text(10, y as i64 - 3, &format!("{v:.1}"), 1, render::BLACK);
     }
-    let colors: [[u8; 3]; 5] = [[230, 120, 0], [200, 0, 0], [0, 120, 220], [0, 160, 0], [140, 0, 180]];
+    let colors: [[u8; 3]; 7] = [[230, 120, 0], [200, 0, 0], [0, 120, 220], [0, 160, 0], [140, 0, 180], [0, 170, 170], [120, 120, 0]];
     let mut prev: Option<[f64; 2]> = None;
     for k in 0..=200 {
         let s = u0 + (u1 - u0) * k as f64 / 200.0;
@@ -452,9 +461,9 @@ fn image(
     }
     for (k, m) in PANEL_METHODS.iter().enumerate() {
         let col = colors[k];
-        if m.starts_with("shell") {
+        if m.starts_with("shell") || m.starts_with("A1") {
             let sel: Vec<usize> = tris.clone();
-            let sv = surface_values(m, f, &work.mesh, &sel, &fmask, opts);
+            let sv = surface_values(m, f, work, &sel, &fmask, opts);
             for (j, &ti) in sel.iter().enumerate() {
                 let t = &work.mesh.tris[ti];
                 // Flat shell: one value per triangle at its centroid; smoothed:
@@ -498,11 +507,73 @@ fn image(
         }
         cv.text(pl.x0 + pl.w + 10, pl.y0 + 14 * k as i64, m, 1, col);
     }
-    cv.text(pl.x0 + pl.w + 10, pl.y0 + 14 * 5, "REFERENCE", 1, render::BLACK);
+    cv.text(pl.x0 + pl.w + 10, pl.y0 + 14 * 7, "REFERENCE", 1, render::BLACK);
     for s in [sf0, sf1] {
         let a = pl.px(s, pl.v0);
         cv.line([a[0], a[1]], [a[0], a[1] - 8.0], render::BLACK);
     }
     cv.text(pl.x0, pl.y0 + pl.h + 6, "S1 ALONG THE PROFILE AT THE HOT-SPOT MERIDIAN (SHELL/SHELLS: ELEMENTS/CORNERS WITHIN 0.6 H)", 1, render::BLACK);
     cv.save_png(path);
+}
+
+/// **A1 variant grading** on one shaft load case: one solve per rung, every
+/// variant read on the SAME field, against the extrapolated reference. Peak
+/// error, path-L2 along the hot-spot meridian and the blank share of the
+/// fillet vertices, beside the status-quo shell / shellS / painted.
+pub fn a1_variants(c: &ShaftCase, lc: &str, load: ShaftLoad, hs: &[f64], variants: &[(String, crate::a1::A1Params)], uvariants: &[(String, crate::a1u::A1uParams)], md: &mut String) {
+    let rf = reference(c, load, 3);
+    let prof = profile(c);
+    let opts = ShellOpts::new(E0, c.nu, None);
+    md.push_str(&format!("\n#### {} {lc}: reference {:.3} MPa; cell: peak err % / path-L2 % (blank %)\n\n| variant |", c.id, rf.s1));
+    for &h in hs {
+        md.push_str(&format!(" h={h} ({:.1} c/r) |", c.shaft.rf / h));
+    }
+    md.push_str("\n|---|");
+    for _ in hs {
+        md.push_str("---|");
+    }
+    md.push('\n');
+    let mut table: Vec<Vec<String>> = vec![Vec::new(); variants.len() + uvariants.len() + 4];
+    for &h in hs {
+        let grid = VoxelGrid::voxelize(&c.part.mesh, h);
+        let bcs = bcs_for(&c.part, c.shaft.len, load);
+        let sv = solve(&c.part, grid, 0.0, &bcs, c.nu);
+        let mut f = Fields::new(&sv.grid, &sv.u, &sv.grid.scale, E0, c.nu);
+        f.set_free(&c.part, &bcs);
+        let work = working_mesh(&c.part);
+        let feature: Vec<usize> = (0..work.mesh.tris.len()).filter(|&i| work.face[i] == c.fillet_face).collect();
+        let painted = read("painted", &f, &work, &feature, &opts);
+        let phi_c = if rf.axisymmetric { cyl_x(stat(&painted).at).1 } else { rf.at_theta };
+        for (k, m) in ["painted", "shell", "shellS", "A1h"].iter().enumerate() {
+            let st = stat(&read(m, &f, &work, &feature, &opts));
+            let path = if *m == "shellS" || *m == "A1h" { f64::NAN } else { path_l2(m, &f, &work, &feature, &opts, &prof, &rf, phi_c, c) };
+            table[k].push(format!("{:+.1} / {:.1}", pct(st.max, rf.s1), path));
+        }
+        for (k, (_, prm)) in variants.iter().enumerate() {
+            f.a1 = *prm;
+            let smp = read("A1", &f, &work, &feature, &opts);
+            let blank = smp.iter().filter(|s| !s.v.is_finite()).count() as f64 / smp.len().max(1) as f64;
+            let st = stat(&smp);
+            let path = path_l2("A1", &f, &work, &feature, &opts, &prof, &rf, phi_c, c);
+            table[k + 4].push(format!("{:+.1} / {:.1}{}", pct(st.max, rf.s1), path, if blank > 0.0 { format!(" ({:.0}%)", 100.0 * blank) } else { String::new() }));
+        }
+        for (k, (_, prm)) in uvariants.iter().enumerate() {
+            f.a1u = *prm;
+            let smp = read("A1u", &f, &work, &feature, &opts);
+            let blank = smp.iter().filter(|s| !s.v.is_finite()).count() as f64 / smp.len().max(1) as f64;
+            let st = stat(&smp);
+            let path = path_l2("A1u", &f, &work, &feature, &opts, &prof, &rf, phi_c, c);
+            table[k + 4 + variants.len()].push(format!("{:+.1} / {:.1}{}", pct(st.max, rf.s1), path, if blank > 0.0 { format!(" ({:.0}%)", 100.0 * blank) } else { String::new() }));
+        }
+        println!("  {} {lc} h={h} done", c.id);
+    }
+    let names: Vec<String> = ["painted", "shell", "shellS", "A1h"]
+        .iter()
+        .map(|s| format!("{s} (status quo)"))
+        .chain(variants.iter().map(|v| format!("A1 {}", v.0)))
+        .chain(uvariants.iter().map(|v| format!("A1u {}", v.0)))
+        .collect();
+    for (k, row) in table.iter().enumerate() {
+        md.push_str(&format!("| {} | {} |\n", names[k], row.join(" | ")));
+    }
 }

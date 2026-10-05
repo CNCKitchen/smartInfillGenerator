@@ -13,10 +13,14 @@
 | mapF3 | 9435 | 10.071 | -70.62 | -71.13 | -71.83 | 0.22 | 50.35 |
 | shell | 3145 | 16.366 | -52.25 | -53.10 | -54.88 | 0.16 | 43.94 |
 | shellS | 9435 | 15.652 | -54.33 | -55.30 | -56.64 | 0.22 | NaN |
+| A1 | 9435 | 8.032 | -76.57 | -76.64 | -77.06 | 0.22 | 61.82 |
+| A1u | 9435 | 11.075 | -67.69 | -67.71 | -68.68 | 0.22 | 59.96 |
+| A1h | 9435 | 15.652 | -54.33 | -55.30 | -56.64 | 0.22 | 44.81 |
+| A3 | 1 | 14.586 | -57.44 | -57.44 | -57.44 | 0.76 | NaN |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 14.5 % / MAX 23.6 %; mapF3 RMS 12.4 % / MAX 19.8 %; shell 0 by construction
 
-solve: 36864 cells (12667 solid), 55 MGCG iters, 0.55 s solve, 0.06 s voxelize, converged=true
+solve: 36864 cells (12667 solid), 55 MGCG iters, 0.24 s solve, 0.05 s voxelize, converged=true
 
 ![T8r0.5 tension h=0.8](stressbench-img/T8r0.5_tension_h0.8.png)
 
@@ -30,10 +34,14 @@ solve: 36864 cells (12667 solid), 55 MGCG iters, 0.55 s solve, 0.06 s voxelize, 
 | mapF3 | 9435 | 13.488 | -60.65 | -60.68 | -61.64 | 0.43 | 45.80 |
 | shell | 3145 | 26.396 | -22.99 | -23.07 | -24.68 | 0.44 | 28.58 |
 | shellS | 9435 | 22.828 | -33.40 | -33.44 | -36.01 | 0.22 | NaN |
+| A1 | 9435 | 10.949 | -68.06 | -68.26 | -70.56 | 0.43 | 55.50 |
+| A1u | 9435 | 17.630 | -48.56 | -49.23 | -50.42 | 0.43 | 44.60 |
+| A1h | 9435 | 22.828 | -33.40 | -33.44 | -36.01 | 0.22 | 28.40 |
+| A3 | 1 | 28.619 | -16.50 | -16.50 | -16.50 | 0.60 | NaN |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 18.0 % / MAX 31.0 %; mapF3 RMS 12.9 % / MAX 20.7 %; shell 0 by construction
 
-solve: 294912 cells (95976 solid), 80 MGCG iters, 2.47 s solve, 0.27 s voxelize, converged=true
+solve: 294912 cells (95976 solid), 80 MGCG iters, 0.90 s solve, 0.23 s voxelize, converged=true
 
 ![T8r0.5 tension h=0.4](stressbench-img/T8r0.5_tension_h0.4.png)
 
@@ -47,10 +55,14 @@ solve: 294912 cells (95976 solid), 80 MGCG iters, 2.47 s solve, 0.27 s voxelize,
 | mapF3 | 9435 | 18.396 | -46.33 | -46.38 | -46.84 | 0.87 | 34.46 |
 | shell | 3145 | 30.547 | -10.88 | -11.08 | -12.75 | 0.00 | 16.96 |
 | shellS | 9435 | 26.776 | -21.88 | -21.90 | -23.25 | 0.21 | NaN |
+| A1 | 9435 | 16.479 | -51.92 | -52.14 | -53.40 | 0.87 | 47.15 |
+| A1u | 9435 | 26.602 | -22.38 | -22.49 | -24.10 | 0.21 | 15.89 |
+| A1h | 9435 | 26.776 | -21.88 | -21.90 | -23.25 | 0.21 | 17.65 |
+| A3 | 1 | 36.834 | +7.47 | +7.47 | +7.47 | 0.28 | 9.12 |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 14.9 % / MAX 26.4 %; mapF3 RMS 13.8 % / MAX 21.6 %; shell 0 by construction
 
-solve: 1638400 cells (751605 solid), 111 MGCG iters, 16.30 s solve, 2.04 s voxelize, converged=true
+solve: 1638400 cells (751605 solid), 111 MGCG iters, 7.00 s solve, 1.03 s voxelize, converged=true
 
 ![T8r0.5 tension h=0.2](stressbench-img/T8r0.5_tension_h0.2.png)
 
@@ -64,6 +76,10 @@ solve: 1638400 cells (751605 solid), 111 MGCG iters, 16.30 s solve, 2.04 s voxel
 | mapF3 | -70.6 / -60.6 / -46.3 | -0.52 | NaN | 80.05 |
 | shell | -52.3 / -23.0 / -10.9 | 1.27 | -2.32 | 12.00 |
 | shellS | -54.3 / -33.4 / -21.9 | 0.86 | -7.79 | 22.54 |
+| A1 | -76.6 / -68.1 / -51.9 | -0.92 | NaN | 100.69 |
+| A1u | -67.7 / -48.6 / -22.4 | -0.45 | NaN | 101.19 |
+| A1h | -54.3 / -33.4 / -21.9 | 0.86 | -7.79 | 22.54 |
+| A3 | -57.4 / -16.5 / +7.5 | 0.77 | +41.31 | 39.37 |
 
 **bending** reference S1 = 231.411 MPa (axisymmetric Q9, GCI 0.0007 %)
 
@@ -77,10 +93,14 @@ solve: 1638400 cells (751605 solid), 111 MGCG iters, 16.30 s solve, 2.04 s voxel
 | mapF3 | 9435 | 48.039 | -79.24 | -79.48 | -80.35 | 3.06 | 57.66 |
 | shell | 3145 | 97.269 | -57.97 | -58.59 | -61.31 | 2.34 | 49.61 |
 | shellS | 9435 | 96.616 | -58.25 | -59.10 | -62.49 | 0.42 | NaN |
+| A1 | 9435 | 41.556 | -82.04 | -82.10 | -82.70 | 3.39 | 66.65 |
+| A1u | 9435 | 67.777 | -70.71 | -70.94 | -73.26 | 0.35 | 61.69 |
+| A1h | 9435 | 96.616 | -58.25 | -59.10 | -62.49 | 0.42 | 50.34 |
+| A3 | 1 | 136.298 | -41.10 | -41.10 | -41.10 | 0.91 | NaN |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 9.6 % / MAX 21.4 %; mapF3 RMS 7.4 % / MAX 15.1 %; shell 0 by construction
 
-solve: 36864 cells (12667 solid), 55 MGCG iters, 0.46 s solve, 0.06 s voxelize, converged=true
+solve: 36864 cells (12667 solid), 55 MGCG iters, 0.24 s solve, 0.05 s voxelize, converged=true
 
 ![T8r0.5 bending h=0.8](stressbench-img/T8r0.5_bending_h0.8.png)
 
@@ -94,10 +114,14 @@ solve: 36864 cells (12667 solid), 55 MGCG iters, 0.46 s solve, 0.06 s voxelize, 
 | mapF3 | 9435 | 79.597 | -65.60 | -65.77 | -67.03 | 4.82 | 48.52 |
 | shell | 3145 | 168.749 | -27.08 | -27.79 | -31.34 | 2.62 | 32.23 |
 | shellS | 9435 | 138.476 | -40.16 | -40.36 | -41.69 | 1.92 | NaN |
+| A1 | 9435 | 64.241 | -72.24 | -72.84 | -74.99 | 3.20 | 58.55 |
+| A1u | 9435 | 111.298 | -51.90 | -52.38 | -54.92 | 4.18 | 46.99 |
+| A1h | 9435 | 138.476 | -40.16 | -40.36 | -41.69 | 1.92 | 30.88 |
+| A3 | 1 | 180.814 | -21.86 | -21.86 | -21.86 | 2.80 | NaN |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 12.6 % / MAX 29.6 %; mapF3 RMS 8.8 % / MAX 18.8 %; shell 0 by construction
 
-solve: 294912 cells (95976 solid), 76 MGCG iters, 1.97 s solve, 0.27 s voxelize, converged=true
+solve: 294912 cells (95976 solid), 76 MGCG iters, 0.85 s solve, 0.23 s voxelize, converged=true
 
 ![T8r0.5 bending h=0.4](stressbench-img/T8r0.5_bending_h0.4.png)
 
@@ -111,10 +135,14 @@ solve: 294912 cells (95976 solid), 76 MGCG iters, 1.97 s solve, 0.27 s voxelize,
 | mapF3 | 9435 | 113.007 | -51.17 | -51.64 | -53.23 | 4.47 | 37.22 |
 | shell | 3145 | 196.479 | -15.10 | -15.89 | -20.33 | 5.16 | 21.29 |
 | shellS | 9435 | 176.431 | -23.76 | -24.84 | -27.35 | 5.36 | NaN |
+| A1 | 9435 | 108.249 | -53.22 | -53.96 | -60.26 | 5.12 | 47.18 |
+| A1u | 9435 | 172.994 | -25.24 | -25.83 | -28.16 | 4.17 | 19.28 |
+| A1h | 9435 | 176.431 | -23.76 | -24.84 | -27.35 | 5.36 | 20.45 |
+| A3 | 1 | 220.248 | -4.82 | -4.82 | -4.82 | 4.97 | NaN |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 10.4 % / MAX 24.6 %; mapF3 RMS 9.6 % / MAX 20.9 %; shell 0 by construction
 
-solve: 1638400 cells (751605 solid), 107 MGCG iters, 11.66 s solve, 1.25 s voxelize, converged=true
+solve: 1638400 cells (751605 solid), 107 MGCG iters, 6.73 s solve, 1.03 s voxelize, converged=true
 
 ![T8r0.5 bending h=0.2](stressbench-img/T8r0.5_bending_h0.2.png)
 
@@ -128,6 +156,10 @@ solve: 1638400 cells (751605 solid), 107 MGCG iters, 11.66 s solve, 1.25 s voxel
 | mapF3 | -79.2 / -65.6 / -51.2 | -0.08 | NaN | 88.69 |
 | shell | -58.0 / -27.1 / -15.1 | 1.37 | -7.50 | 11.18 |
 | shellS | -58.2 / -40.2 / -23.8 | 0.14 | +135.62 | 261.31 |
+| A1 | -82.0 / -72.2 / -53.2 | -0.96 | NaN | 121.96 |
+| A1u | -70.7 / -51.9 / -25.2 | -0.50 | NaN | 106.99 |
+| A1h | -58.2 / -40.2 / -23.8 | 0.14 | +135.62 | 261.31 |
+| A3 | -41.1 / -21.9 / -4.8 | 0.17 | +127.41 | 173.67 |
 
 ### T8r1 (nu = 0.3)
 
@@ -143,10 +175,14 @@ solve: 1638400 cells (751605 solid), 107 MGCG iters, 11.66 s solve, 1.25 s voxel
 | mapF3 | 8979 | 11.496 | -57.30 | -57.69 | -58.62 | 0.36 | 40.13 |
 | shell | 2993 | 18.937 | -29.65 | -30.01 | -33.42 | 0.28 | 28.61 |
 | shellS | 8979 | 17.900 | -33.51 | -34.26 | -35.87 | 0.36 | NaN |
+| A1 | 8979 | 9.832 | -63.48 | -63.57 | -65.83 | 0.36 | 51.21 |
+| A1u | 8979 | 14.819 | -44.95 | -45.04 | -47.50 | 0.36 | 43.20 |
+| A1h | 8979 | 17.900 | -33.51 | -34.26 | -35.87 | 0.36 | 29.02 |
+| A3 | 1 | 27.155 | +0.88 | +0.88 | +0.88 | 0.36 | NaN |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 13.9 % / MAX 21.7 %; mapF3 RMS 13.4 % / MAX 20.1 %; shell 0 by construction
 
-solve: 36864 cells (12667 solid), 55 MGCG iters, 0.50 s solve, 0.07 s voxelize, converged=true
+solve: 36864 cells (12667 solid), 55 MGCG iters, 0.24 s solve, 0.05 s voxelize, converged=true
 
 ![T8r1 tension h=0.8](stressbench-img/T8r1_tension_h0.8.png)
 
@@ -160,10 +196,14 @@ solve: 36864 cells (12667 solid), 55 MGCG iters, 0.50 s solve, 0.07 s voxelize, 
 | mapF3 | 8979 | 15.014 | -44.23 | -44.27 | -45.07 | 0.72 | 33.02 |
 | shell | 2993 | 23.883 | -11.28 | -11.42 | -15.32 | 0.43 | 17.00 |
 | shellS | 8979 | 21.890 | -18.68 | -20.33 | -21.87 | 0.27 | NaN |
+| A1 | 8979 | 14.114 | -47.57 | -47.71 | -51.30 | 0.72 | 41.51 |
+| A1u | 8979 | 20.791 | -22.76 | -22.87 | -23.93 | 0.22 | 15.53 |
+| A1h | 8979 | 21.890 | -18.68 | -20.33 | -21.87 | 0.27 | 16.50 |
+| A3 | 1 | 26.004 | -3.40 | -3.40 | -3.40 | 0.47 | NaN |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 13.5 % / MAX 25.6 %; mapF3 RMS 13.8 % / MAX 21.6 %; shell 0 by construction
 
-solve: 294912 cells (96076 solid), 80 MGCG iters, 2.31 s solve, 0.29 s voxelize, converged=true
+solve: 294912 cells (96076 solid), 80 MGCG iters, 0.89 s solve, 0.23 s voxelize, converged=true
 
 ![T8r1 tension h=0.4](stressbench-img/T8r1_tension_h0.4.png)
 
@@ -177,10 +217,14 @@ solve: 294912 cells (96076 solid), 80 MGCG iters, 2.31 s solve, 0.29 s voxelize,
 | mapF3 | 8979 | 18.708 | -30.50 | -30.52 | -30.90 | 0.45 | 22.13 |
 | shell | 2993 | 26.472 | -1.66 | -2.37 | -5.20 | 0.20 | 7.15 |
 | shellS | 8979 | 24.624 | -8.52 | -9.21 | -10.10 | 0.53 | NaN |
+| A1 | 8979 | 20.512 | -23.80 | -23.92 | -25.79 | 0.45 | 18.83 |
+| A1u | 8979 | 25.981 | -3.49 | -3.61 | -4.76 | 0.53 | 3.13 |
+| A1h | 8979 | 25.981 | -3.49 | -3.61 | -4.76 | 0.53 | 3.13 |
+| A3 | 1 | 26.511 | -1.51 | -1.51 | -1.51 | 0.18 | 1.27 |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 9.3 % / MAX 19.6 %; mapF3 RMS 12.4 % / MAX 20.5 %; shell 0 by construction
 
-solve: 1638400 cells (752308 solid), 106 MGCG iters, 13.96 s solve, 1.27 s voxelize, converged=true
+solve: 1638400 cells (752308 solid), 106 MGCG iters, 6.69 s solve, 1.01 s voxelize, converged=true
 
 ![T8r1 tension h=0.2](stressbench-img/T8r1_tension_h0.2.png)
 
@@ -194,6 +238,10 @@ solve: 1638400 cells (752308 solid), 106 MGCG iters, 13.96 s solve, 1.27 s voxel
 | mapF3 | -57.3 / -44.2 / -30.5 | -0.07 | NaN | 59.24 |
 | shell | -29.7 / -11.3 / -1.7 | 0.93 | +8.90 | 13.43 |
 | shellS | -33.5 / -18.7 / -8.5 | 0.55 | +13.60 | 30.23 |
+| A1 | -63.5 / -47.6 / -23.8 | -0.58 | NaN | 93.57 |
+| A1u | -44.9 / -22.8 / -3.5 | 0.20 | +124.28 | 165.47 |
+| A1h | -33.5 / -18.7 / -3.5 | -0.04 | NaN | 47.24 |
+| A3 | +0.9 / -3.4 / -1.5 | NaN | NaN | 5.74 |
 
 **bending** reference S1 = 183.370 MPa (axisymmetric Q9, GCI 0.0083 %)
 
@@ -207,10 +255,14 @@ solve: 1638400 cells (752308 solid), 106 MGCG iters, 13.96 s solve, 1.27 s voxel
 | mapF3 | 8979 | 57.789 | -68.49 | -69.03 | -71.36 | 3.12 | 47.89 |
 | shell | 2993 | 118.837 | -35.19 | -35.42 | -40.72 | 0.27 | 32.78 |
 | shellS | 8979 | 113.673 | -38.01 | -39.17 | -41.18 | 0.35 | NaN |
+| A1 | 8979 | 52.970 | -71.11 | -72.10 | -74.24 | 3.37 | 56.72 |
+| A1u | 8979 | 94.416 | -48.51 | -48.79 | -57.40 | 0.50 | 44.70 |
+| A1h | 8979 | 113.673 | -38.01 | -39.17 | -41.18 | 0.35 | 33.19 |
+| A3 | 1 | 150.771 | -17.78 | -17.78 | -17.78 | 2.16 | NaN |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 9.2 % / MAX 19.1 %; mapF3 RMS 8.2 % / MAX 15.9 %; shell 0 by construction
 
-solve: 36864 cells (12667 solid), 55 MGCG iters, 1.13 s solve, 0.14 s voxelize, converged=true
+solve: 36864 cells (12667 solid), 55 MGCG iters, 0.23 s solve, 0.05 s voxelize, converged=true
 
 ![T8r1 bending h=0.8](stressbench-img/T8r1_bending_h0.8.png)
 
@@ -224,10 +276,14 @@ solve: 36864 cells (12667 solid), 55 MGCG iters, 1.13 s solve, 0.14 s voxelize, 
 | mapF3 | 8979 | 89.405 | -51.24 | -51.51 | -53.12 | 3.64 | 35.84 |
 | shell | 2993 | 151.703 | -17.27 | -18.54 | -22.75 | 2.54 | 20.41 |
 | shellS | 8979 | 139.406 | -23.98 | -25.17 | -28.91 | 3.03 | NaN |
+| A1 | 8979 | 85.909 | -53.15 | -54.35 | -58.83 | 3.30 | 44.15 |
+| A1u | 8979 | 133.845 | -27.01 | -27.18 | -28.20 | 2.81 | 18.12 |
+| A1h | 8979 | 139.406 | -23.98 | -25.17 | -28.91 | 3.03 | 19.21 |
+| A3 | 1 | 163.806 | -10.67 | -10.67 | -10.67 | 2.31 | NaN |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 9.3 % / MAX 20.7 %; mapF3 RMS 9.3 % / MAX 20.0 %; shell 0 by construction
 
-solve: 294912 cells (96076 solid), 76 MGCG iters, 2.67 s solve, 0.36 s voxelize, converged=true
+solve: 294912 cells (96076 solid), 76 MGCG iters, 0.85 s solve, 0.22 s voxelize, converged=true
 
 ![T8r1 bending h=0.4](stressbench-img/T8r1_bending_h0.4.png)
 
@@ -241,10 +297,14 @@ solve: 294912 cells (96076 solid), 76 MGCG iters, 2.67 s solve, 0.36 s voxelize,
 | mapF3 | 8979 | 116.763 | -36.32 | -38.34 | -40.25 | 4.66 | 26.34 |
 | shell | 2993 | 170.317 | -7.12 | -7.57 | -12.54 | 4.10 | 10.84 |
 | shellS | 8979 | 160.777 | -12.32 | -12.48 | -15.63 | 4.41 | NaN |
+| A1 | 8979 | 132.229 | -27.89 | -28.45 | -32.24 | 5.62 | 21.04 |
+| A1u | 8979 | 170.822 | -6.84 | -7.55 | -10.76 | 5.24 | 5.68 |
+| A1h | 8979 | 170.822 | -6.84 | -7.55 | -10.76 | 5.24 | 5.68 |
+| A3 | 1 | 173.043 | -5.63 | -5.63 | -5.63 | 4.96 | NaN |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 6.5 % / MAX 18.3 %; mapF3 RMS 8.6 % / MAX 19.8 %; shell 0 by construction
 
-solve: 1638400 cells (752308 solid), 107 MGCG iters, 13.57 s solve, 1.54 s voxelize, converged=true
+solve: 1638400 cells (752308 solid), 107 MGCG iters, 6.78 s solve, 1.01 s voxelize, converged=true
 
 ![T8r1 bending h=0.2](stressbench-img/T8r1_bending_h0.2.png)
 
@@ -258,6 +318,10 @@ solve: 1638400 cells (752308 solid), 107 MGCG iters, 13.57 s solve, 1.54 s voxel
 | mapF3 | -68.5 / -51.2 / -36.3 | 0.21 | +59.56 | 188.23 |
 | shell | -35.2 / -17.3 / -7.1 | 0.82 | +6.14 | 17.84 |
 | shellS | -38.0 / -24.0 / -12.3 | 0.27 | +44.79 | 81.42 |
+| A1 | -71.1 / -53.1 / -27.9 | -0.49 | NaN | 105.09 |
+| A1u | -48.5 / -27.0 / -6.8 | 0.09 | +297.35 | 408.17 |
+| A1h | -38.0 / -24.0 / -6.8 | -0.29 | NaN | 55.17 |
+| A3 | -17.8 / -10.7 / -5.6 | 0.50 | +6.62 | 16.23 |
 
 ### T8r2 (nu = 0.3)
 
@@ -273,10 +337,14 @@ solve: 1638400 cells (752308 solid), 107 MGCG iters, 13.57 s solve, 1.54 s voxel
 | mapF3 | 9228 | 12.730 | -41.30 | -41.41 | -43.34 | 0.57 | 28.54 |
 | shell | 3076 | 19.993 | -7.82 | -7.98 | -11.93 | 0.74 | 12.67 |
 | shellS | 9228 | 18.024 | -16.90 | -17.30 | -18.83 | 0.61 | NaN |
+| A1 | 9228 | 11.912 | -45.08 | -45.29 | -49.94 | 0.57 | 36.80 |
+| A1u | 9228 | 17.534 | -19.15 | -19.48 | -21.13 | 0.18 | 11.63 |
+| A1h | 9228 | 18.024 | -16.90 | -17.30 | -18.83 | 0.61 | 11.83 |
+| A3 | 1 | 19.607 | -9.60 | -9.60 | -9.60 | 0.90 | 12.18 |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 10.6 % / MAX 20.1 %; mapF3 RMS 12.2 % / MAX 20.7 %; shell 0 by construction
 
-solve: 36864 cells (12676 solid), 57 MGCG iters, 0.59 s solve, 0.06 s voxelize, converged=true
+solve: 36864 cells (12676 solid), 57 MGCG iters, 0.25 s solve, 0.05 s voxelize, converged=true
 
 ![T8r2 tension h=0.8](stressbench-img/T8r2_tension_h0.8.png)
 
@@ -290,10 +358,14 @@ solve: 36864 cells (12676 solid), 57 MGCG iters, 0.59 s solve, 0.06 s voxelize, 
 | mapF3 | 9228 | 15.363 | -29.16 | -29.18 | -30.12 | 1.14 | 21.88 |
 | shell | 3076 | 20.105 | -7.30 | -8.15 | -10.23 | 0.62 | 7.66 |
 | shellS | 9228 | 19.243 | -11.27 | -11.41 | -13.47 | 0.35 | NaN |
+| A1 | 9228 | 17.016 | -21.54 | -21.74 | -24.43 | 1.14 | 18.90 |
+| A1u | 9228 | 20.659 | -4.74 | -4.77 | -5.51 | 0.43 | 2.83 |
+| A1h | 9228 | 20.659 | -4.74 | -4.77 | -5.51 | 0.43 | 3.35 |
+| A3 | 1 | 21.451 | -1.09 | -1.09 | -1.09 | 0.62 | NaN |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 7.9 % / MAX 19.3 %; mapF3 RMS 11.1 % / MAX 19.0 %; shell 0 by construction
 
-solve: 294912 cells (96466 solid), 79 MGCG iters, 2.34 s solve, 0.27 s voxelize, converged=true
+solve: 294912 cells (96466 solid), 79 MGCG iters, 0.89 s solve, 0.22 s voxelize, converged=true
 
 ![T8r2 tension h=0.4](stressbench-img/T8r2_tension_h0.4.png)
 
@@ -307,10 +379,14 @@ solve: 294912 cells (96466 solid), 79 MGCG iters, 2.34 s solve, 0.27 s voxelize,
 | mapF3 | 9228 | 18.044 | -16.80 | -16.81 | -17.57 | 0.71 | 14.52 |
 | shell | 3076 | 23.397 | +7.88 | +7.53 | +0.72 | 1.91 | 6.26 |
 | shellS | 9228 | 20.785 | -4.17 | -4.62 | -5.50 | 0.86 | NaN |
+| A1 | 9228 | 20.982 | -3.25 | -3.26 | -5.68 | 0.71 | 4.89 |
+| A1u | 9228 | 21.518 | -0.79 | -1.12 | -2.12 | 0.86 | 3.42 |
+| A1h | 9228 | 21.518 | -0.79 | -1.12 | -2.12 | 0.86 | 3.42 |
+| A3 | 1 | 23.382 | +7.81 | +7.81 | +7.81 | 1.42 | 12.05 |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 6.1 % / MAX 15.4 %; mapF3 RMS 8.0 % / MAX 15.2 %; shell 0 by construction
 
-solve: 1638400 cells (755278 solid), 110 MGCG iters, 13.51 s solve, 1.29 s voxelize, converged=true
+solve: 1638400 cells (755278 solid), 110 MGCG iters, 6.96 s solve, 0.96 s voxelize, converged=true
 
 ![T8r2 tension h=0.2](stressbench-img/T8r2_tension_h0.2.png)
 
@@ -324,6 +400,10 @@ solve: 1638400 cells (755278 solid), 110 MGCG iters, 13.51 s solve, 1.29 s voxel
 | mapF3 | -41.3 / -29.2 / -16.8 | -0.03 | NaN | 44.57 |
 | shell | -7.8 / -7.3 / +7.9 | -4.87 | NaN | 42.20 |
 | shellS | -16.9 / -11.3 / -4.2 | -0.34 | NaN | 22.25 |
+| A1 | -45.1 / -21.5 / -3.3 | 0.36 | +60.46 | 82.33 |
+| A1u | -19.2 / -4.7 / -0.8 | 1.86 | +0.71 | 1.89 |
+| A1h | -16.9 / -4.7 / -0.8 | 1.62 | +1.12 | 2.41 |
+| A3 | -9.6 / -1.1 / +7.8 | -0.07 | NaN | 24.78 |
 
 **bending** reference S1 = 150.436 MPa (axisymmetric Q9, GCI 0.0098 %)
 
@@ -337,10 +417,14 @@ solve: 1638400 cells (755278 solid), 110 MGCG iters, 13.51 s solve, 1.29 s voxel
 | mapF3 | 9228 | 66.491 | -55.80 | -56.53 | -59.17 | 3.19 | 36.47 |
 | shell | 3076 | 131.422 | -12.64 | -12.98 | -22.51 | 0.98 | 16.30 |
 | shellS | 9228 | 114.332 | -24.00 | -24.10 | -26.50 | 0.75 | NaN |
+| A1 | 9228 | 66.451 | -55.83 | -56.04 | -61.64 | 3.89 | 42.81 |
+| A1u | 9228 | 114.710 | -23.75 | -24.24 | -27.36 | 0.47 | 14.94 |
+| A1h | 9228 | 114.332 | -24.00 | -24.10 | -26.50 | 0.75 | 13.72 |
+| A3 | 1 | 137.032 | -8.91 | -8.91 | -8.91 | 1.90 | NaN |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 7.0 % / MAX 18.6 %; mapF3 RMS 7.9 % / MAX 16.6 %; shell 0 by construction
 
-solve: 36864 cells (12676 solid), 55 MGCG iters, 0.52 s solve, 0.06 s voxelize, converged=true
+solve: 36864 cells (12676 solid), 55 MGCG iters, 0.23 s solve, 0.05 s voxelize, converged=true
 
 ![T8r2 bending h=0.8](stressbench-img/T8r2_bending_h0.8.png)
 
@@ -354,10 +438,14 @@ solve: 36864 cells (12676 solid), 55 MGCG iters, 0.52 s solve, 0.06 s voxelize, 
 | mapF3 | 9228 | 89.855 | -40.27 | -40.65 | -43.90 | 2.96 | 25.75 |
 | shell | 3076 | 131.985 | -12.27 | -13.97 | -16.70 | 2.81 | 11.03 |
 | shellS | 9228 | 128.960 | -14.28 | -14.55 | -19.35 | 2.52 | NaN |
+| A1 | 9228 | 110.015 | -26.87 | -27.85 | -32.28 | 3.63 | 19.99 |
+| A1u | 9228 | 136.622 | -9.18 | -9.20 | -11.75 | 3.02 | 5.38 |
+| A1h | 9228 | 136.622 | -9.18 | -9.20 | -11.75 | 3.02 | 5.54 |
+| A3 | 1 | 143.429 | -4.66 | -4.66 | -4.66 | 2.26 | NaN |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 5.3 % / MAX 15.4 %; mapF3 RMS 7.6 % / MAX 18.1 %; shell 0 by construction
 
-solve: 294912 cells (96466 solid), 76 MGCG iters, 2.27 s solve, 0.30 s voxelize, converged=true
+solve: 294912 cells (96466 solid), 76 MGCG iters, 0.85 s solve, 0.21 s voxelize, converged=true
 
 ![T8r2 bending h=0.4](stressbench-img/T8r2_bending_h0.4.png)
 
@@ -371,10 +459,14 @@ solve: 294912 cells (96466 solid), 76 MGCG iters, 2.27 s solve, 0.30 s voxelize,
 | mapF3 | 9228 | 109.915 | -26.94 | -26.99 | -29.41 | 4.61 | 16.13 |
 | shell | 3076 | 158.470 | +5.34 | +2.82 | -10.26 | 2.33 | 7.96 |
 | shellS | 9228 | 140.585 | -6.55 | -6.78 | -10.26 | 1.61 | NaN |
+| A1 | 9228 | 140.436 | -6.65 | -7.13 | -11.69 | 1.26 | 5.24 |
+| A1u | 9228 | 145.718 | -3.14 | -3.63 | -6.86 | 1.26 | 4.22 |
+| A1h | 9228 | 145.718 | -3.14 | -3.63 | -6.86 | 1.26 | 4.23 |
+| A3 | 1 | 149.056 | -0.92 | -0.92 | -0.92 | 4.00 | NaN |
 
 traction residual ‖σ·n‖/σ_ref on the fillet: mapT RMS 4.2 % / MAX 14.9 %; mapF3 RMS 5.5 % / MAX 13.4 %; shell 0 by construction
 
-solve: 1638400 cells (755278 solid), 107 MGCG iters, 17.43 s solve, 1.26 s voxelize, converged=true
+solve: 1638400 cells (755278 solid), 107 MGCG iters, 6.75 s solve, 0.96 s voxelize, converged=true
 
 ![T8r2 bending h=0.2](stressbench-img/T8r2_bending_h0.2.png)
 
@@ -388,3 +480,7 @@ solve: 1638400 cells (755278 solid), 107 MGCG iters, 17.43 s solve, 1.26 s voxel
 | mapF3 | -55.8 / -40.3 / -26.9 | 0.22 | +54.01 | 138.48 |
 | shell | -12.6 / -12.3 / +5.3 | -5.56 | NaN | 50.14 |
 | shellS | -24.0 / -14.3 / -6.5 | 0.33 | +23.36 | 40.00 |
+| A1 | -55.8 / -26.9 / -6.6 | 0.52 | +40.16 | 62.67 |
+| A1u | -23.7 / -9.2 / -3.1 | 1.27 | +1.15 | 5.54 |
+| A1h | -24.0 / -9.2 / -3.1 | 1.29 | +1.03 | 5.38 |
+| A3 | -8.9 / -4.7 / -0.9 | 0.19 | +26.39 | 34.45 |

@@ -28,9 +28,18 @@ use filasim_core::eps::material_factor;
 use filasim_core::solve::active_nodes;
 use filasim_core::stress::{cell_field_cut, cut_normals, principals, recover_nodal, recover_surface, FieldKind};
 use filasim_core::surfshell::{shell_stress, ShellOpts};
-use filasim_core::{TriMesh, VoxelGrid};
+use filasim_core::VoxelGrid;
 
-pub const METHODS: [&str; 8] = ["cells", "cellsF3", "nearest", "painted", "mapT", "mapF3", "shell", "shellS"];
+pub const METHODS: [&str; 12] = ["cells", "cellsF3", "nearest", "painted", "mapT", "mapF3", "shell", "shellS", "A1", "A1u", "A1h", "A3"];
+
+/// A1h switch: A1u needs the feature radius resolved by this many cells; the
+/// threshold sits between the 2.5 and 5 c/r rungs of the T8 r/d 0.2 tuning
+/// case, where A1u stops / starts beating the default surface chip.
+pub const A1H_RHO: f64 = 3.5;
+
+/// The status-quo readers only (runners that cannot say which triangles are
+/// traction-free, which A1 needs).
+pub const STATUS_QUO: [&str; 8] = ["cells", "cellsF3", "nearest", "painted", "mapT", "mapF3", "shell", "shellS"];
 
 /// The app's working mesh for a STEP-like import (face ids known):
 /// longest-edge cap at diag/60, 160 k budget (`Model::from_import`).
@@ -64,6 +73,15 @@ pub struct Fields {
     pub nodal6: Vec<[f32; 6]>,
     pub nodal6_f3: Vec<[f32; 6]>,
     pub active: Vec<bool>,
+    /// Per-cell material stress tensors (F1 cut-decoupled), A1's data.
+    pub cells6: Vec<[f32; 6]>,
+    /// Per-cell stiffness share (`material_factor`).
+    pub mat: Vec<f32>,
+    /// Traction-free mask over the WORKING-mesh triangles (A1's collocation
+    /// set); `None` until the runner declares it from its BCs.
+    pub free: Option<Vec<bool>>,
+    pub a1: crate::a1::A1Params,
+    pub a1u: crate::a1u::A1uParams,
 }
 
 impl Fields {
@@ -93,7 +111,107 @@ impl Fields {
             nodal6: pack(&n6),
             nodal6_f3: pack(&n6f3),
             active: active_nodes(grid),
+            cells6: pack(&raw6),
+            mat,
+            free: None,
+            a1: crate::a1::A1Params::default(),
+            a1u: crate::a1u::A1uParams::default(),
         }
+    }
+
+    /// Declare the traction-free working-mesh triangles: every triangle whose
+    /// parent (in `part`) carries no BC. Builder must be the same as
+    /// [`working_mesh`] (it recomputes the deterministic `capped_edges`).
+    pub fn set_free(&mut self, part: &Part, bcs: &[filasim_core::attach::BcSpec]) {
+        let mut bc = vec![false; part.mesh.tris.len()];
+        for b in bcs {
+            for &t in &b.tris {
+                bc[t as usize] = true;
+            }
+        }
+        let (lo, hi) = part.mesh.bounds().expect("empty");
+        let diag = ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
+        let (_, parents) = part.mesh.capped_edges(diag / 60.0, 160_000);
+        self.free = Some(parents.iter().map(|&p| !bc[p as usize]).collect());
+    }
+
+    /// σ₁ per corner for A1h: A1u where ρ ≥ [`A1H_RHO`] cells, shellS otherwise.
+    pub fn a1h_corners(&self, work: &Part, tris: &[usize], opts: &ShellOpts) -> Vec<[f64; 3]> {
+        let au = self.corner_eval_rho(work, tris, true);
+        let sh = shell_smoothed(self, work, opts);
+        tris.iter()
+            .zip(&au)
+            .map(|(&i, c)| {
+                std::array::from_fn(|k| match c[k] {
+                    Some((s, rho)) if rho >= A1H_RHO => principals(s)[0],
+                    _ => sh[3 * i + k] as f64,
+                })
+            })
+            .collect()
+    }
+
+    /// A1 over the given working-mesh triangles: one (point, normal, free)
+    /// per corner, evaluated once per distinct corner position+face.
+    pub fn a1_corners(&self, work: &Part, tris: &[usize]) -> Vec<[Option<[f64; 6]>; 3]> {
+        self.corner_eval(work, tris, false)
+    }
+
+    /// A1 (`disp = false`) or A1u (`disp = true`) at every corner of `tris`.
+    pub fn corner_eval(&self, work: &Part, tris: &[usize], disp: bool) -> Vec<[Option<[f64; 6]>; 3]> {
+        self.corner_eval_rho(work, tris, disp).into_iter().map(|c| c.map(|x| x.map(|y| y.0))).collect()
+    }
+
+    /// [`corner_eval`] plus, for A1u, the local radius of curvature in cells.
+    pub fn corner_eval_rho(&self, work: &Part, tris: &[usize], disp: bool) -> Vec<[Option<([f64; 6], f64)>; 3]> {
+        let free = self.free.as_ref().expect("A1 needs the traction-free mask: call Fields::set_free");
+        assert_eq!(free.len(), work.mesh.tris.len(), "free mask is not over this working mesh");
+        let cn = crate::a1::corner_normals(&work.mesh.tris, &work.face);
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for &i in tris {
+            let t = &work.mesh.tris[i];
+            for k in 0..3 {
+                for d in 0..3 {
+                    lo[d] = lo[d].min(t[3 * k + d] as f64);
+                    hi[d] = hi[d].max(t[3 * k + d] as f64);
+                }
+            }
+        }
+        if tris.is_empty() {
+            return Vec::new();
+        }
+        let ctx = crate::a1::A1::new(&self.grid, &self.cells6, &self.mat, self.nu, self.a1, &work.mesh.tris, free, &cn, Some((lo, hi)));
+        let pts: Vec<([f64; 3], [f64; 3], bool)> = tris
+            .iter()
+            .flat_map(|&i| {
+                let t = work.mesh.tris[i];
+                let cn = &cn;
+                (0..3).map(move |k| ([t[3 * k] as f64, t[3 * k + 1] as f64, t[3 * k + 2] as f64], cn[3 * i + k], free[i]))
+            })
+            .collect();
+        // One evaluation per distinct (position, normal, free) corner.
+        let key = |q: &([f64; 3], [f64; 3], bool)| -> ([u64; 3], [u64; 3], bool) {
+            (q.0.map(|x| x.to_bits()), q.1.map(|x| x.to_bits()), q.2)
+        };
+        let mut order: Vec<usize> = (0..pts.len()).collect();
+        order.sort_by(|&a, &b| key(&pts[a]).cmp(&key(&pts[b])).then(a.cmp(&b)));
+        let mut uniq: Vec<([f64; 3], [f64; 3], bool)> = Vec::new();
+        let mut slot = vec![0usize; pts.len()];
+        for (j, &i) in order.iter().enumerate() {
+            if j == 0 || key(&pts[i]) != key(&pts[order[j - 1]]) {
+                uniq.push(pts[i]);
+            }
+            slot[i] = uniq.len() - 1;
+        }
+        let res: Vec<Option<([f64; 6], f64)>> = if disp {
+            let mref = 1.0; // solid parts; A1u is solid-only for now
+            let au = crate::a1u::A1u::new(&ctx, &self.grid, &self.u, &self.active, self.e0 * mref, self.nu, self.a1u);
+            let s = crate::a1u::eval_many(&au, &uniq);
+            s.into_iter().zip(&uniq).map(|(r, q)| r.map(|x| (x, au.rho_cells(q.0, q.1)))).collect()
+        } else {
+            crate::a1::eval_many(&ctx, &uniq).into_iter().map(|r| r.map(|x| (x.0, f64::NAN))).collect()
+        };
+        let val = |i: usize| res[slot[i]];
+        (0..tris.len()).map(|j| [val(3 * j), val(3 * j + 1), val(3 * j + 2)]).collect()
     }
 
     fn cell_at(&self, p: [f64; 3]) -> Option<usize> {
@@ -289,6 +407,45 @@ pub fn read(method: &str, f: &Fields, work: &Part, feature: &[usize], opts: &She
                 })
                 .collect()
         }
+        "A1" | "A1u" => {
+            let res = f.corner_eval(work, feature, method == "A1u");
+            let mut out = Vec::with_capacity(feature.len() * 3);
+            for (j, &i) in feature.iter().enumerate() {
+                let t = &work.mesh.tris[i];
+                for k in 0..3 {
+                    let p = [t[3 * k] as f64, t[3 * k + 1] as f64, t[3 * k + 2] as f64];
+                    out.push(match res[j][k] {
+                        Some(s) => Sample { p, v: principals(s)[0], s },
+                        None => Sample { p, v: f64::NAN, s: [f64::NAN; 6] },
+                    });
+                }
+            }
+            out
+        }
+        // A1h: A1u where the local curvature radius is resolved (ρ ≥ A1H_RHO
+        // cells), the default surface chip (shellS) below that.
+        "A1h" => {
+            let v = f.a1h_corners(work, feature, opts);
+            let mut out = Vec::with_capacity(feature.len() * 3);
+            for (j, &i) in feature.iter().enumerate() {
+                let t = &work.mesh.tris[i];
+                for k in 0..3 {
+                    out.push(Sample { p: [t[3 * k] as f64, t[3 * k + 1] as f64, t[3 * k + 2] as f64], v: v[j][k], s: [0.0; 6] });
+                }
+            }
+            out
+        }
+        // A3: value only (Sankar rank extrapolation over the cells under the
+        // feature); reported at the raw maximum's cell, location meaningless.
+        "A3" => {
+            let cells = f.cells_under(&ftris);
+            let vals: Vec<f64> = cells.iter().map(|&c| f.s1_cells[c] as f64).filter(|v| v.is_finite()).collect();
+            let at = cells.iter().copied().filter(|&c| f.s1_cells[c].is_finite()).max_by(|&a, &b| f.s1_cells[a].partial_cmp(&f.s1_cells[b]).unwrap());
+            match (crate::a1::a3_extrapolate(&vals, 8.0), at) {
+                (Some(v), Some(c)) => vec![Sample { p: f.centre(c), v, s: [0.0; 6] }],
+                _ => Vec::new(),
+            }
+        }
         "shellS" => {
             let corner = shell_smoothed(f, work, opts);
             let mut out = Vec::with_capacity(feature.len() * 3);
@@ -315,7 +472,8 @@ pub fn shell_smoothed(f: &Fields, work: &Part, opts: &ShellOpts) -> Vec<f32> {
 
 /// Per-vertex (or per-triangle for the shell) values over ALL working-mesh
 /// triangles in `tris`, for the surface images. Returns 3 values per triangle.
-pub fn surface_values(method: &str, f: &Fields, mesh: &TriMesh, tris: &[usize], feature_mask: &[bool], opts: &ShellOpts) -> Vec<[f64; 3]> {
+pub fn surface_values(method: &str, f: &Fields, work: &Part, tris: &[usize], feature_mask: &[bool], opts: &ShellOpts) -> Vec<[f64; 3]> {
+    let mesh = &work.mesh;
     match method {
         "shell" => {
             let sel: Vec<[f32; 9]> = tris.iter().map(|&i| mesh.tris[i]).collect();
@@ -338,9 +496,14 @@ pub fn surface_values(method: &str, f: &Fields, mesh: &TriMesh, tris: &[usize], 
                 })
                 .collect()
         }
+        "A1h" => f.a1h_corners(work, tris, opts),
+        "A1" | "A1u" => f
+            .corner_eval(work, tris, method == "A1u")
+            .into_iter()
+            .map(|c| std::array::from_fn(|k| c[k].map(|s| principals(s)[0]).unwrap_or(f64::NAN)))
+            .collect(),
         "shellS" => {
-            let work = Part { mesh: mesh.clone(), face: vec![0; mesh.tris.len()] };
-            let corner = shell_smoothed(f, &work, opts);
+            let corner = shell_smoothed(f, work, opts);
             tris.iter().map(|&i| [corner[3 * i] as f64, corner[3 * i + 1] as f64, corner[3 * i + 2] as f64]).collect()
         }
         _ => tris
