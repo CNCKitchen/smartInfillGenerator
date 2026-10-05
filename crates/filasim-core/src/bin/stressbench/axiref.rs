@@ -159,6 +159,223 @@ impl Shaft {
     }
 }
 
+/// Stefan's grooved shaft (`shaftWithGroove.step`): radius `r` on
+/// z ∈ [0, len] with a semicircular groove of radius `rg` whose centre lies ON
+/// the surface at z = zg (root radius r − rg; the groove meets the cylinder at
+/// a 90° convex edge). Fixed at z = 0, loaded on z = len.
+///
+/// Tags: "fixed", "load", "axis", "groove", "free". Fourteen blocks: a polar
+/// half-ring rg → 2 rg around the groove centre C (four 45° blocks whose sides
+/// are rays from C), four transition blocks out to the box
+/// [r − 4 rg, r] × [zg − 4 rg, zg + 4 rg], two core blocks beside the box and
+/// two blocks above and below it.
+///
+/// ```text
+///   z ↑  O50 ──────── T4 ──── T6        (load face z = len)
+///        │    Uc      │  Uo   │
+///        O27 ──────── Btl ─── Bt
+///        │    K2      │ T2 ╲T1│ A90
+///        O25 ──────── Bml ─A180 (P1..P4 polar, groove arc G90…G270)
+///        │    K1      │ T3 ╱T4│ A270
+///        O23 ──────── Bbl ─── Bb
+///        │    Lc      │  Lo   │
+///        O0 ───────── L4 ──── L6         (fixed face z = 0)   → r
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct Groove {
+    pub r: f64,
+    pub rg: f64,
+    pub zg: f64,
+    pub len: f64,
+}
+
+impl Groove {
+    pub fn mesh(&self, level: u32) -> Mesh2 {
+        let Groove { r, rg, zg, len } = *self;
+        let (ro, w) = (2.0 * rg, 4.0 * rg);
+        assert!(w < r && zg - w > 0.0 && zg + w < len, "groove does not fit the block layout");
+        // Level-0 counts.
+        let na = 3usize; // each 45° arc, the box sides
+        let nrad = 3usize; // polar rg → ro
+        let nt = 3usize; // transition ro → box
+        let ncore = 3usize; // core radial 0 → r − w
+        let nz = 8usize; // above / below the box
+        let c = [r, zg];
+        let arc_h = 0.25 * PI * rg / na as f64;
+        let outer_h = 0.25 * PI * ro / na as f64;
+        let box_h = w / na as f64;
+        let pol = |rad: f64, deg: f64| -> P2 { [c[0] + rad * deg.to_radians().cos(), c[1] + rad * deg.to_radians().sin()] };
+
+        let mut m = BlockMesher::new();
+        let gp: [P2; 5] = std::array::from_fn(|k| pol(rg, 90.0 + 45.0 * k as f64));
+        let ap: [P2; 5] = std::array::from_fn(|k| pol(ro, 90.0 + 45.0 * k as f64));
+        let g = gp.map(|p| m.vert(p));
+        let a = ap.map(|p| m.vert(p));
+        let (pbt, pbtl, pbml, pbbl, pbb) = ([r, zg + w], [r - w, zg + w], [r - w, zg], [r - w, zg - w], [r, zg - w]);
+        let (po0, po23, po25, po27, po50) = ([0.0, 0.0], [0.0, zg - w], [0.0, zg], [0.0, zg + w], [0.0, len]);
+        let (pl4, pl6, pt4, pt6) = ([r - w, 0.0], [r, 0.0], [r - w, len], [r, len]);
+        let [bt, btl, bml, bbl, bb, o0, o23, o25, o27, o50, l4, l6, t4, t6] =
+            [pbt, pbtl, pbml, pbbl, pbb, po0, po23, po25, po27, po50, pl4, pl6, pt4, pt6].map(|p| m.vert(p));
+
+        // First element at the start of the edge = `first` (the grading
+        // helper hits the LAST element; the inverse ratio mirrors it).
+        let first = |a: P2, b: P2, n: usize, size: f64| {
+            let l = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+            graded_line(a, b, 1.0 / ratio_for_last(l, n, size))
+        };
+        let last = |a: P2, b: P2, n: usize, size: f64| {
+            let l = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+            graded_line(a, b, ratio_for_last(l, n, size))
+        };
+
+        // Groove arcs and the outer polar arcs, 90° → 270° in 45° steps.
+        let ga: [usize; 4] = std::array::from_fn(|k| {
+            let (t0, t1) = ((90.0 + 45.0 * k as f64).to_radians(), (135.0 + 45.0 * k as f64).to_radians());
+            m.edge(g[k], g[k + 1], na, "groove", arc(c, rg, t0, t1))
+        });
+        let oa: [usize; 4] = std::array::from_fn(|k| {
+            let (t0, t1) = ((90.0 + 45.0 * k as f64).to_radians(), (135.0 + 45.0 * k as f64).to_radians());
+            m.edge(a[k], a[k + 1], na, "int", arc(c, ro, t0, t1))
+        });
+        // Rays G → A; the 90° and 270° rays lie on the cylinder surface.
+        let ray: [usize; 5] = std::array::from_fn(|k| {
+            let tag = if k == 0 || k == 4 { "free" } else { "int" };
+            m.edge(g[k], a[k], nrad, tag, first(gp[k], ap[k], nrad, arc_h))
+        });
+        // Transition A → box.
+        let s_top = m.edge(a[0], bt, nt, "free", first(ap[0], pbt, nt, outer_h));
+        let d135 = m.edge(a[1], btl, nt, "int", first(ap[1], pbtl, nt, outer_h));
+        let d180 = m.edge(a[2], bml, nt, "int", first(ap[2], pbml, nt, outer_h));
+        let d225 = m.edge(a[3], bbl, nt, "int", first(ap[3], pbbl, nt, outer_h));
+        let s_bot = m.edge(a[4], bb, nt, "free", first(ap[4], pbb, nt, outer_h));
+        // Box sides.
+        let e_bt = m.edge(btl, bt, na, "int", line(pbtl, pbt));
+        let e_blu = m.edge(bml, btl, na, "int", line(pbml, pbtl));
+        let e_bll = m.edge(bbl, bml, na, "int", line(pbbl, pbml));
+        let e_bb = m.edge(bbl, bb, na, "int", line(pbbl, pbb));
+        // Core beside the box.
+        let k23 = m.edge(o23, bbl, ncore, "int", last(po23, pbbl, ncore, box_h));
+        let k25 = m.edge(o25, bml, ncore, "int", last(po25, pbml, ncore, box_h));
+        let k27 = m.edge(o27, btl, ncore, "int", last(po27, pbtl, ncore, box_h));
+        let ax_l = m.edge(o23, o25, na, "axis", line(po23, po25));
+        let ax_u = m.edge(o25, o27, na, "axis", line(po25, po27));
+        // Above the box (graded from the box up) and below it.
+        let ax_top = m.edge(o27, o50, nz, "axis", first(po27, po50, nz, box_h));
+        let u4 = m.edge(btl, t4, nz, "int", first(pbtl, pt4, nz, box_h));
+        let u6 = m.edge(bt, t6, nz, "free", first(pbt, pt6, nz, box_h));
+        let ld_c = m.edge(o50, t4, ncore, "load", last(po50, pt4, ncore, box_h));
+        let ld_o = m.edge(t4, t6, na, "load", line(pt4, pt6));
+        let ax_bot = m.edge(o0, o23, nz, "axis", last(po0, po23, nz, box_h));
+        let l4e = m.edge(l4, bbl, nz, "int", last(pl4, pbbl, nz, box_h));
+        let l6e = m.edge(l6, bb, nz, "free", last(pl6, pbb, nz, box_h));
+        let fx_c = m.edge(o0, l4, ncore, "fixed", last(po0, pl4, ncore, box_h));
+        let fx_o = m.edge(l4, l6, na, "fixed", line(pl4, pl6));
+
+        let f = |e: usize| (e, false);
+        let rv = |e: usize| (e, true);
+        // Polar blocks: bottom/top = rays, left = groove arc, right = outer arc.
+        for k in 0..4 {
+            m.block(f(ray[k]), f(oa[k]), f(ray[k + 1]), f(ga[k]));
+        }
+        m.block(f(oa[0]), f(d135), rv(e_bt), f(s_top)); // T1
+        m.block(f(oa[1]), f(d180), rv(e_blu), f(d135)); // T2
+        m.block(f(oa[2]), f(d225), rv(e_bll), f(d180)); // T3
+        m.block(f(oa[3]), f(s_bot), f(e_bb), f(d225)); // T4
+        m.block(f(k25), f(e_blu), f(k27), f(ax_u)); // K2
+        m.block(f(k23), f(e_bll), f(k25), f(ax_l)); // K1
+        m.block(f(k27), f(u4), f(ld_c), f(ax_top)); // Uc
+        m.block(f(e_bt), f(u6), f(ld_o), f(u4)); // Uo
+        m.block(f(fx_c), f(l4e), f(k23), f(ax_bot)); // Lc
+        m.block(f(fx_o), f(l6e), f(e_bb), f(l4e)); // Lo
+        m.build(level)
+    }
+
+    pub fn profile(&self) -> crate::geom::Profile {
+        crate::geom::Profile::groove(self.r, self.rg, self.zg, self.len)
+    }
+}
+
+/// One rung on any of the reference meshes: the load acts on "load" (end
+/// face radius `r_load`), the peak is sought over sides tagged `peak_tag`.
+fn solve_rung(mesh: &Mesh2, level: u32, r_load: f64, load: ShaftLoad, e: f64, nu: f64, peak_tag: &str) -> (Rung, crate::fem2d::AxiSolution) {
+    let t0 = std::time::Instant::now();
+    let trac = move |tag: &'static str, p: P2| -> Option<[f64; 3]> { (tag == "load").then(|| load.traction(r_load, p)) };
+    let prob = AxiProblem { mesh, e, nu, harm: load.harmonic(), fixed_tags: &["fixed"], zsym_tags: &[], axis_tag: "axis", traction: &trac };
+    let sol = solve_axi(&prob).expect("axisymmetric solve");
+    let (v1, rr, z, th) = boundary_peak(&prob, &sol, peak_tag, 24, &s1);
+    let (v2, ..) = boundary_peak(&prob, &sol, peak_tag, 24, &vm);
+    let rung = Rung { level, elems: mesh.elems.len(), dofs: sol.dofs, s1: v1, seqv: v2, at: (rr, z, th), secs: t0.elapsed().as_secs_f64() };
+    (rung, sol)
+}
+
+/// Nodal displacement amplitudes [U, W, V] at the mesh node nearest
+/// `target` (r, z), and that node's exact position.
+pub fn node_u_near(mesh: &Mesh2, sol: &crate::fem2d::AxiSolution, target: P2) -> (P2, [f64; 3]) {
+    let mut best = (f64::MAX, 0usize);
+    for (i, p) in mesh.nodes.iter().enumerate() {
+        let d = (p[0] - target[0]).powi(2) + (p[1] - target[1]).powi(2);
+        if d < best.0 {
+            best = (d, i);
+        }
+    }
+    (mesh.nodes[best.1], sol.u[best.1])
+}
+
+/// The grooved-shaft ladder `0..=max_level` (Richardson on the three finest
+/// rungs, S1 and von Mises), the finest surface field for images, and the
+/// finest-level displacement amplitudes at the `probes` (r, z).
+pub struct GrooveRef {
+    pub rungs: Vec<Rung>,
+    pub s1: Richardson,
+    pub vm: Richardson,
+    pub surf: AxiSurface,
+    pub probes: Vec<(P2, [f64; 3])>,
+}
+
+pub fn groove_ladder(gr: &Groove, load: ShaftLoad, e: f64, nu: f64, max_level: u32, probes: &[P2]) -> GrooveRef {
+    let mut rungs = Vec::new();
+    let mut fin = None;
+    for l in 0..=max_level {
+        let mesh = gr.mesh(l);
+        let (rung, sol) = solve_rung(&mesh, l, gr.r, load, e, nu, "groove");
+        rungs.push(rung);
+        if l == max_level {
+            fin = Some((mesh, sol));
+        }
+    }
+    let (mesh, sol) = fin.unwrap();
+    let k = rungs.len();
+    let rs1 = richardson(rungs[k - 1].s1, rungs[k - 2].s1, rungs[k - 3].s1, 2.0);
+    let rvm = richardson(rungs[k - 1].seqv, rungs[k - 2].seqv, rungs[k - 3].seqv, 2.0);
+    let r_load = gr.r;
+    let trac = move |tag: &'static str, p: P2| -> Option<[f64; 3]> { (tag == "load").then(|| load.traction(r_load, p)) };
+    let prob = AxiProblem { mesh: &mesh, e, nu, harm: load.harmonic(), fixed_tags: &["fixed"], zsym_tags: &[], axis_tag: "axis", traction: &trac };
+    let surf = surface_of(&prob, &sol, &gr.profile(), &["free", "groove"]);
+    let probes = probes.iter().map(|&p| node_u_near(&mesh, &sol, p)).collect();
+    GrooveRef { rungs, s1: rs1, vm: rvm, surf, probes }
+}
+
+/// Dense boundary samples of the stress amplitudes over the sides tagged
+/// `tags`, keyed by profile arc length.
+fn surface_of(prob: &AxiProblem, sol: &crate::fem2d::AxiSolution, prof: &crate::geom::Profile, tags: &[&str]) -> AxiSurface {
+    let mut samples = Vec::new();
+    for s in prob.mesh.bnd.iter().filter(|s| tags.contains(&s.tag)) {
+        for k in 0..=8 {
+            let t = -1.0 + 2.0 * k as f64 / 8.0;
+            let (xi, eta) = match s.side {
+                0 => (t, -1.0),
+                1 => (1.0, t),
+                2 => (t, 1.0),
+                _ => (-1.0, t),
+            };
+            let (a, b, pt) = crate::fem2d::stress_at(prob, sol, s.elem as usize, xi, eta);
+            samples.push((prof.arclen(pt[1], pt[0]), a, b));
+        }
+    }
+    samples.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
+    AxiSurface { harm: prob.harm, samples }
+}
+
 /// One load case on the shaft.
 #[derive(Clone, Copy, Debug)]
 pub enum ShaftLoad {
@@ -217,6 +434,12 @@ pub struct AxiSurface {
 
 impl AxiSurface {
     pub fn s1(&self, s: f64, theta: f64) -> f64 {
+        s1(self.tensor(s, theta))
+    }
+    pub fn vm(&self, s: f64, theta: f64) -> f64 {
+        vm(self.tensor(s, theta))
+    }
+    pub fn tensor(&self, s: f64, theta: f64) -> [f64; 6] {
         let k = match self.samples.binary_search_by(|v| v.0.partial_cmp(&s).unwrap()) {
             Ok(i) => i,
             Err(i) => i.saturating_sub(1),
@@ -227,7 +450,7 @@ impl AxiSurface {
         let t = ((s - s0) / (s1_ - s0).max(1e-300)).clamp(0.0, 1.0);
         let a: [f64; 4] = std::array::from_fn(|i| a0[i] + t * (a1[i] - a0[i]));
         let b: [f64; 2] = std::array::from_fn(|i| b0[i] + t * (b1[i] - b0[i]));
-        s1(crate::fem2d::tensor_at(&self.harm, a, b, theta))
+        crate::fem2d::tensor_at(&self.harm, a, b, theta)
     }
 }
 

@@ -266,6 +266,23 @@ impl Profile {
         }
         Self { pts, s }
     }
+    /// Cylinder radius `r` on [0, len] with a semicircular groove of radius
+    /// `rg` centred on the surface at x = xg.
+    pub fn groove(r: f64, rg: f64, xg: f64, len: f64) -> Self {
+        let mut pts = vec![[0.0, r], [xg - rg, r]];
+        for i in 1..400 {
+            let a = 1.5 * PI - PI * i as f64 / 400.0;
+            pts.push([xg + rg * a.sin(), r + rg * a.cos()]);
+        }
+        pts.push([xg + rg, r]);
+        pts.push([len, r]);
+        let mut s = vec![0.0];
+        for w in pts.windows(2) {
+            let d = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+            s.push(s.last().unwrap() + d);
+        }
+        Self { pts, s }
+    }
     /// Arc length of the closest profile point to (x, r).
     pub fn arclen(&self, x: f64, r: f64) -> f64 {
         let mut best = (f64::MAX, 0.0);

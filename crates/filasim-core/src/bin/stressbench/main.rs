@@ -29,6 +29,7 @@ mod fem2d;
 mod fdm;
 mod fem3d;
 mod geom;
+mod groovecase;
 mod hookcase;
 mod le10;
 mod metrics;
@@ -192,6 +193,27 @@ fn main() {
             let mut md = String::new();
             hookcase::run(&mut rows, &mut md, &hs, &box_hs, &place_hs);
             write_out(&arg_value(&args, "--out").unwrap_or_else(|| "hook_ansys.md".into()), &md);
+        }
+        "grooveref" => {
+            // Stefan's grooved shaft: axisymmetric reference vs his Ansys meshes.
+            let levels: u32 = arg_value(&args, "--levels").and_then(|v| v.parse().ok()).unwrap_or(4);
+            let mut md = String::new();
+            groovecase::reference_only(&mut rows, &mut md, levels);
+            print!("{md}");
+            write_out("groove_ref.md", &md);
+        }
+        "groove" => {
+            // Stefan's grooved-shaft Ansys study (docs/stressbench-results.md §13).
+            let list = |flag: &str, d: &[f64]| -> Vec<f64> {
+                arg_value(&args, flag).map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_else(|| d.to_vec())
+            };
+            let hs = list("--h", &[1.0, 0.7, 0.5, 0.35, 0.25, 0.18, 0.125]);
+            let box_hs = list("--box", &[0.5, 0.35, 0.25]);
+            let place_hs = list("--place", &[0.5, 0.25]);
+            let levels: u32 = arg_value(&args, "--levels").and_then(|v| v.parse().ok()).unwrap_or(4);
+            let mut md = String::new();
+            groovecase::run(&mut rows, &mut md, &hs, &box_hs, &place_hs, levels);
+            write_out(&arg_value(&args, "--out").unwrap_or_else(|| "groove_ansys.md".into()), &md);
         }
         "a1cost" => {
             let mut md = String::new();

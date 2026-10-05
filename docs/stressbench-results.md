@@ -22,6 +22,14 @@ card's raw-cell headline reads +3 … +47 %.
 pre-registered crease rule, **A1eq** (edge-aware curvature + quadratic at creases), reads −4.4 …
 +5.9 % in the box over 120 runs on three part families (shaft fillets unchanged, hook, new exact
 T12 bars). That is the amended Stage-2 recommendation (§12.5); STOP stands.
+**Addendum (2026-10-05, §13): Stefan's grooved shaft (r 0.5 groove; bending, tension, torsion), A1eq's
+first held-out part.** An in-house axisymmetric reference (GCI ≤ 0.007 %) shows Stefan's tet mesh
+converged for tension and torsion (≤ 0.3 %) and both Ansys meshes about 2 % off in bending. The
+default display misses the groove at print resolution (−35 … −53 %). In the §27 box A1eq is again
+the best reader by far (the shells read 6–27 % low), but it **fails the pre-registered −5 % floor**:
+−9.8 % at 4 box cells per radius and −6.1 % at 8, both in bending and only at some placements.
+That is a resolution limit, not the crease rule. The Stage-2 recommendation now needs a resolution
+gate or B5 (§13.6); STOP stands.
 No production solver/optimizer code was changed (`git diff master -- crates/filasim-core/src
 crates/filasim-wasm web` touches only `src/bin/`: the new `stressbench` binary and the
 `solvebench --mem` flag). `regbench --check`: PASS (see §7 for a pre-existing baseline drift).
@@ -53,6 +61,11 @@ $S t12 --h 0.5,0.25 --save $B                      # bars in pure oblique bendin
 $S s15shafts --save $B                             # shaft fillets in the box, regression
 $S hookboxplace --h 0.5,0.25 --edges --save $B     # hook box over placements, candidates
 $S s15img                                          # hook box images with the candidates
+# §13: Stefan's grooved shaft (needs target/stressbench-geom/groove.bin/.faces:
+#   node scripts/stressbench/tess-variants.mjs shaftWithGroove.step target/stressbench-geom groove=auto)
+$S grooveref --levels 4 --save $B                  # axisymmetric reference vs the Ansys meshes
+$S groove --place "" --save $B                     # ladder 1…0.125 × 3 LCs, box at 0.5/0.35/0.25
+$S groove --h "" --box "" --out groove_place.md --save $B   # 15 placements × 3 LCs at 0.5 / 0.25
 STRESSBENCH_THREADS=1 $S a1cost --save $B          # single-thread A1u cost
 $S a1sweep 1; $S a1sweep 2; $S a1audit; $S a1exact  # A1 tuning and diagnostics
 $S a1u; $S a1shaft T8r2 --lc tension --h 0.8,0.4,0.2   # A1u tuning (T1 + T8 r/d 0.2)
@@ -1097,5 +1110,153 @@ place of the raw scored-cell max (+3 … +47 % on the hook). Gate it on all thre
 hook placements, T12) plus the existing smoke test. A1eq for the global display (the A1h question)
 remains a separate decision: on fillets at 1–2 cells per radius no fitted reader sees the peak
 (§10.5).
+
+**STOP.** No production change and no §28 proposal until Stefan decides. (§13 tested this
+recommendation on a held-out part: it fails the −5 % floor on a tight groove; see §13.6.)
+
+## 13. Stefan's grooved shaft: Ansys case and A1eq's first held-out part (2026-10-05)
+
+**Why:** Stefan's second Ansys study (`convergenceStudy.pdf`, `shaftWithGroove.step` in the repo
+root, untracked like `roundbarwithstep.step` because `*.step` is gitignored).
+It is the first part neither Stage 1 nor Stage 1.5 saw. It has a concave root like the shaft
+fillets, sharp 90° convex edges half a groove radius away like the hook's creases, and a 0.5 mm
+radius that is a single cell at the app's preview resolution. Bench-only (`groovecase.rs`,
+`axiref::Groove`); raw tables in `stressbench-out/groove_ref.md`, `groove_ansys.md` and
+`groove_place.md`.
+
+### 13.1 Case
+
+Ø12 × 50 mm shaft along x. A semicircular groove of radius 0.5 mm is centred on the surface at
+x = 25 (root Ø11). The part has five CAD faces; the torus is entity 55. Material: solid steel,
+E = 200 GPa, ν = 0.3. Fixed Support on the x = 0 face (entity 54). Three separate load cases on
+the x = 50 face (entity 56):
+
+* LC1: 100 N transverse +Y (bending, M = 2500 N·mm at the groove);
+* LC2: −100 MPa pressure (a 100 MPa pull, 11 309.7 N);
+* LC3: 5000 N·mm torque about x (Ansys "Moment", deformable).
+
+The voxel model binds the BCs by STEP entity id exactly as the app does. The torque is the app's
+`Moment` BC. Scored: max von Mises (σ₁ alongside) over the groove torus.
+
+### 13.2 Pre-registered before any voxel run
+
+* **Reference:** the in-house axisymmetric-harmonic Q9 ladder on a new 14-block exact-arc groove
+  mesh, not either Ansys mesh (the two disagree by 1.6–4 %).
+* **A1eq is frozen** as committed in `a4f9781`: 20° crease threshold, quadratic at creases, A1u
+  defaults.
+* **Pass rule for the §12 recommendation:** in the §27 box, A1eq reads within −5 … +6 % of the
+  reference for every load case and placement, at drivers 0.5 and 0.25. The box is at 4 / 8
+  cells per groove radius at those drivers.
+
+### 13.3 Reference, and which Ansys mesh is closer
+
+The ladder runs to 47 616 Q9 elements (573 k DOF), giving GCI ≤ 0.007 % on every load case
+(`ref-validate` unchanged).
+
+| load case | ref von Mises | Ansys hex 2 mm | Ansys tet 1.5 / 0.2 mm | ref σ₁ | hex | tet | Kt (σ₁, net) |
+|---|---|---|---|---|---|---|---|
+| LC1 bending | **41.867** | 42.626 (+1.8 %) | 40.978 (−2.1 %) | **46.056** | 56.021 (+21.6 %) | 45.487 (−1.2 %) | 2.407 |
+| LC2 tension | **288.954** | 293.85 (+1.7 %) | 289.06 (**+0.04 %**) | **317.936** | 326.5 (+2.7 %) | 319.72 (+0.6 %) | 2.672 |
+| LC3 torsion | **55.993** | 57.608 (+2.9 %) | 56.141 (**+0.3 %**) | **32.327** | 33.26 (+2.9 %) | 32.423 (+0.3 %) | 1.690 |
+
+* **Stefan's tet mesh is converged for tension and torsion** (within 0.3 %). In bending both
+  Ansys meshes are about 2 % off, in opposite directions.
+* **The hex mesh's LC1 σ₁ of 56.0 is not the groove.** At the groove root σ₁/vM = 1.10 (the reference
+  in LC1 and LC2, and both Ansys meshes in LC2), so 56.0/42.6 = 1.31 cannot be the root. It is the triaxial corner of the fixed
+  face, a support singularity.
+* The voxel model's stiffness matches the reference within ±0.5 % at every h ≤ 0.35 (displacement
+  probes 5 mm inboard of the loaded face). The `Moment` BC loads the shaft as the reference does.
+
+### 13.4 Ladder at the app grid (global field)
+
+Peak von Mises error, % (cells per groove radius in brackets). Full tables with σ₁, hot-spot
+locations and the remaining readers are in `groove_ansys.md`.
+
+| h (c/r) | LC1 painted | LC1 shell | LC1 A1eq | LC2 painted | LC2 shell | LC2 A1eq | LC3 painted | LC3 shell | LC3 A1eq |
+|---|---|---|---|---|---|---|---|---|---|
+| 0.5 (1) | −53.3 | −39.4 | −61.6 | −49.4 | −39.9 | −59.8 | −34.9 | −19.7 | −38.0 |
+| 0.35 (1.4) | −42.0 | −33.5 | −61.2 | −41.9 | −33.0 | −60.4 | −27.2 | −12.5 | −32.8 |
+| 0.25 (2) | −35.0 | −23.3 | −39.6 | −29.6 | −23.6 | −39.0 | −14.1 | −3.9 | −17.7 |
+| 0.18 (2.8) | −27.7 | −14.7 | −14.9 | −20.4 | −15.7 | −14.8 | −10.4 | −1.2 | −5.5 |
+| 0.125 (4) | −19.9 | −13.0 | −3.4 | −17.0 | −13.8 | −3.0 | −8.1 | −1.0 | −1.6 |
+
+**A 0.5 mm groove is not in the print-resolution field.** The default display reads −35 … −53 %
+in bending and tension at h = 0.5 … 0.25, and still −20 % at 4 cells per radius. The whole
+circumference reads low, not just the hot spot (`GR_LC1_h0.25.png`). Raw cell values scatter
+−19 … +13 % from h = 0.35 down. The global ladders are pre-asymptotic, so Richardson is not
+quoted.
+
+![groove LC1 global h=0.25](stressbench-img/GR_LC1_h0.25.png)
+
+### 13.5 The §27 box over 15 placements per driver (90 box runs)
+
+The placements are the 8 sub-cell offsets plus 7 rotations, including 10 / 22.5 / 45° about the
+shaft axis, axis tilts of 10 / 30° (z) and 45° (y), and 37° oblique. Each box is clicked at that
+placement's own painted max. **Coverage:** the reference maximum over the angles each box's scored
+patch covers is within 0.1 % of the true peak in all 90 runs. Every box contains the peak, so
+every error below is the reader's.
+
+Peak von Mises error in the box, mean [min … max] %:
+
+| reader | LC1, driver 0.5 | LC2, 0.5 | LC3, 0.5 | LC1, driver 0.25 | LC2, 0.25 | LC3, 0.25 |
+|---|---|---|---|---|---|---|
+| cells (probe card headline) | +3.5 [−1.1 … +11.0] | +8.5 [+2.2 … +24.9] | +1.5 [−0.6 … +6.6] | +15.5 [+9.6 … +21.4] | +15.9 [+13.3 … +22.4] | +6.4 [+2.9 … +12.5] |
+| painted | −21.0 [−23.8 … −18.5] | −17.2 [−19.9 … −14.7] | −9.2 [−11.5 … −8.0] | −10.4 [−14.5 … −5.6] | −6.8 [−11.4 … −4.3] | −2.6 [−5.0 … −1.4] |
+| shell | −15.0 [−20.1 … −11.5] | −12.7 [−19.3 … −6.1] | −1.6 [−4.1 … +0.1] | −9.2 [−11.6 … −6.6] | −10.3 [−11.9 … −7.3] | −2.2 [−3.2 … −0.3] |
+| shellS | −22.5 [−26.6 … −20.0] | −20.6 [−25.1 … −17.5] | −7.1 [−10.0 … −6.1] | −16.7 [−18.8 … −15.3] | −17.0 [−18.2 … −14.7] | −6.2 [−6.4 … −5.4] |
+| **A1eq** (= A1u here) | **−6.0 [−9.8 … −3.5]** | −3.4 [−6.2 … −0.2] | −2.2 [−4.5 … −1.3] | **−1.7 [−6.1 … +0.8]** | −1.6 [−3.9 … +0.8] | +0.5 [−1.3 … +1.2] |
+
+* **A1eq is the only box reader near the reference on a tight notch.** The shell readers, which
+  were best on the gently curved hook, read 6–27 % low here. In this concave groove the CST
+  layer sits on a stress gradient that falls steeply into the root.
+* **A1eq reads exactly what A1u reads.** The peak is at the root, a true 0.5 mm radius and not a
+  crease, so the crease rule never engages. The A1eq-vs-A1u question from §12 does not arise.
+* **What fails is resolution.** At 4 cells per radius (driver 0.5) A1eq traces the root about 5 %
+  below the reference with a few % of ripple, and its printed peak lands −0.2 … −9.8 %
+  (`GR_LC2_box_hc0.5.png`). At 8 cells per radius (driver 0.25) it is within −3.1 … +1.2 % on 43
+  of 45 runs. The two misses are both bending, at orientations that put the peak diagonal to the
+  grid: −6.1 % with the bending plane 22.5° off the grid axes, and −5.5 % with the axis tilted
+  10°.
+* **The probe card's raw-cell headline never reads more than 1.1 % low,** but reads up to +25 % high.
+
+![groove LC2 box driver 0.5](stressbench-img/GR_LC2_box_hc0.5.png)
+
+![groove LC1 box driver 0.25](stressbench-img/GR_LC1_box_hc0.25.png)
+
+### 13.6 Verdict by the pre-registered rule
+
+**A1eq fails the rule on this part:**
+
+* bending at both drivers (−9.8 % at 0.5, −6.1 % at 0.25);
+* tension at driver 0.5 (−6.2 %).
+
+Torsion passes at both drivers, and tension at 0.25. Over all four families (shafts 18, hook 30,
+T12 72, groove 90 = 210 box runs) A1eq's worst under-read is −9.8 % (groove, 4 box cells per
+radius). On the groove at 8 box cells per radius it is −6.1 %.
+
+The failure is A1u's known shortfall below about 10 cells per radius on a concave radius (§10:
+"−4 … −9 % at 5 c/r, ±2 % at 10").
+
+* **At the app's own grid the groove box passes,** like the shafts did: −4.3 / −0.3 / −1.7 % at
+  driver 0.5 and −0.5 / −1.7 / +1.0 % at 0.25.
+* **The §10.6 shaft boxes were one placement per case.** Their worst, −4.4 %, was T8 r/d 0.05 at
+  5 box cells per radius, a notch of similar severity (Kt 2.69 tension, 2.27 bending). This
+  part's placement arm adds 2–5 points of low-side scatter at 4–8 c/r, and that is what crosses
+  −5 %.
+
+Nothing in the crease rule caused it, and nothing in the crease rule can fix it.
+
+**What this means for Stage 2 (for Stefan's decision; nothing is tuned here):** A1eq stays the best
+box reader on every family. The shell readers fail tight notches, the hook rules out painted, and
+the raw headline is unbounded on the high side. But "A1eq in a refine-4 box" does not meet the
+−5 % floor once the feature radius is under about 8 box cells. Two ways forward, each needing its
+own pre-registered test:
+
+1. **Resolution-gated A1eq:** the probe keeps refining (a second level, or refine 8) until A1u's
+   own curvature estimate shows at least N box cells per radius at the hot spot, with N fixed
+   before the test (§10's data suggests 10). It is cheap: the groove box at driver 0.25 is 0.26 M
+   cells and under 2 s; one more doubling is about 2 M.
+2. **B5, Q2 elements in the box:** the report's original next item. It attacks the element-order
+   deficit directly instead of out-refining it.
 
 **STOP.** No production change and no §28 proposal until Stefan decides.

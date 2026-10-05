@@ -127,9 +127,9 @@ fn bcs(hook: &Hook, part: &Part, force: [f64; 3]) -> Vec<BcSpec> {
 pub(crate) struct Run {
     pub grid: VoxelGrid,
     pub u: Vec<f32>,
-    iters: usize,
-    secs: f64,
-    converged: bool,
+    pub iters: usize,
+    pub secs: f64,
+    pub converged: bool,
     pub solid: usize,
 }
 
@@ -148,7 +148,7 @@ pub(crate) fn solve(part: &Part, grid_raw: VoxelGrid, bcs: &[BcSpec]) -> Run {
 }
 
 /// Trilinear nodal displacement at `p` over the active nodes.
-fn u_at(f: &Fields, p: [f64; 3]) -> Option<[f64; 3]> {
+pub(crate) fn u_at(f: &Fields, p: [f64; 3]) -> Option<[f64; 3]> {
     let g = &f.grid;
     let (mx, my, mz) = (g.nx + 1, g.ny + 1, g.nz + 1);
     let fr = [(p[0] - g.origin[0]) / g.h, (p[1] - g.origin[1]) / g.h, (p[2] - g.origin[2]) / g.h];
@@ -816,6 +816,26 @@ fn box_read(part: &Part, work: &Part, feature: &[usize], opts: &ShellOpts, fc: &
 /// inside it 2 coarse cells clear of every cut face, and the box h.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn box_fields(part: &Part, work: &Part, feature: &[usize], opts: &ShellOpts, fc: &Fields, run: &Run, bcs: &[BcSpec], hc: f64) -> (Fields, Vec<usize>, f64) {
+    let (brun, bfeat, plan, _) = box_solve(part, work, feature, opts, fc, run, bcs, hc);
+    let mut ff = Fields::new_vm(&brun.grid, &brun.u, &brun.eps, E_STEEL, NU);
+    ff.set_free(part, bcs);
+    (ff, bfeat, plan.h)
+}
+
+/// [`box_fields`] before the read-back: the refined run, the scoped
+/// triangles inside the box 2 coarse cells clear of every cut face, the plan
+/// and the click point.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn box_solve(
+    part: &Part,
+    work: &Part,
+    feature: &[usize],
+    opts: &ShellOpts,
+    fc: &Fields,
+    run: &Run,
+    bcs: &[BcSpec],
+    hc: f64,
+) -> (submodel::RefineRun, Vec<usize>, submodel::BoxPlan, [f64; 3]) {
     let pst = stat(&read("painted", fc, work, feature, opts));
     // A point on a face lying exactly on the grid's last node plane (a part
     // extent that is a whole multiple of h) indexes to cell n and the probe
@@ -841,13 +861,11 @@ pub(crate) fn box_fields(part: &Part, work: &Part, feature: &[usize], opts: &She
         cell_cap: 12_000_000,
     };
     let (plan, brun, _) = submodel::refine(&req).expect("refine");
-    let mut ff = Fields::new_vm(&brun.grid, &brun.u, &brun.eps, E_STEEL, NU);
-    ff.set_free(part, bcs);
     let ftris: Vec<[f32; 9]> = feature.iter().map(|&i| work.mesh.tris[i]).collect();
     let keep = scored_tris(&brun.grid, &ftris, plan.lo, plan.hi, plan.open, 2.0 * hc, None);
     let inbox = |t: &[f32; 9]| (0..3).all(|d| centroid(t)[d] >= plan.lo[d] && centroid(t)[d] <= plan.hi[d]);
     let bfeat: Vec<usize> = feature.iter().enumerate().filter(|&(k, &i)| keep[k] && inbox(&work.mesh.tris[i])).map(|(_, &i)| i).collect();
-    (ff, bfeat, plan.h)
+    (brun, bfeat, plan, center)
 }
 
 /// **Box over placements**: the placement arm again, each placement read
