@@ -2460,3 +2460,89 @@ authority over nothing, so these bound the reading, not the design.
 **stressbench log (2026-10-04).** The local surface-stress accuracy benchmark (spec: `reports/Local stress accuracy methods benchmark.md`) lives on branch `stressbench`; results, Stage-0 verdict and reproduction commands are in `docs/stressbench-results.md`. Headline for this document: the §27/§27.6 Ansys-bar percentages hold (Ansys agrees with an in-house extrapolated axisymmetric reference within 0.1–0.8 %); the Kirsch/T2 percentages are ~6.6 points too optimistic (plane-stress Heywood vs a thick plate). No §28 proposal until the Stage-0 decision.
 
 **stressbench log (2026-10-05).** Stage 1 (A1) measured; details in `docs/stressbench-results.md` §10. A1 as specified (SPR-CX on clean cell-centre stresses) is rejected on the evidence; the amended A1u (equilibrated displacement recovery, bench-only) reads fillets within ≈ ±5 % from 5 cells per radius, and the §27 box read with A1u puts every benchmarked fillet within ±4.6 % from print-resolution drivers (18/18 load cases). No shipping code changed; no §28 proposal until the Stage-2 decision.
+
+**stressbench log (2026-10-05, Stage 2 decision).** §13 (Stefan's grooved shaft) failed A1eq's −5 % floor at 4–8 box cells per radius; §14 measured the two ways forward. Stefan chose option 1, the resolution-gated deeper box (2026-10-05). The proposal follows as §28.
+
+---
+
+## 28. Deep probe — surface recovery and a resolution gate for the §27 box (proposal 2026-10-05)
+
+**Why.** The stressbench programme ([docs/stressbench-results.md](docs/stressbench-results.md) §10–§14) measured what the §27 probe card reports against external or exact references on four part families. The card's headline, the raw max over the scored cells, reads **−1 … +47 %**: +3 … +47 % on Stefan's Ansys hook, up to +25 % on his grooved shaft. No reading on the card is bounded on both sides. A1eq is a surface recovery that fits a cubic displacement field to the box's nodal values: Navier-exact, σ·n = 0 collocated on the CAD triangles, curvature-adaptive patch, edge-aware at sharp CAD edges, quadratic at creases. It reads the box within **−4.4 … +5.9 %** on shaft fillets, the hook and the exact T12 bars (120 runs). On the 0.5 mm groove, though, at 4–8 box cells per radius it reads down to **−9.8 %**, which fails the programme's −5 % floor. Under-prediction is the unsafe sign. §14 then showed a second, deeper box clicked at A1eq's own peak passing all 90 groove runs (−3.1 … +2.6 % from the 0.5 mm driver). That holds **provided the hot face is tessellated with facets no longer than about one box cell**, and the app's 15° import does not do that: on the app facets the same boxes over-read by up to +11.5 %. Stefan chose this option (2026-10-05) over B5, Q2 elements in the box, which is research-only.
+
+**Shape: three changes to the §27 probe, nothing else.**
+
+1. **A1eq becomes the box's headline reading** on Solid results (dec. 1–3).
+2. **A resolution gate.** When A1eq's own curvature estimate at its peak puts the feature radius under N box cells, one nested box refines around that peak (dec. 4–7).
+3. **Per-face re-tessellation** of the CAD faces the box touches, so the box solves and reads the CAD surface rather than its facets (dec. 8–10). This needs meshStep 0.1.2 (§28.2).
+
+### 28.1 Decisions
+
+| # | Topic | Decision |
+|---|-------|----------|
+| 1 | Scope | **Solid results and the Voxel method only.** As-printed boxes keep exactly today's §27 reading. A1eq assumes one homogeneous isotropic material inside its fitting patch, and every reference in the programme is a solid part; a printed wall over infill has no validation case. The §27.6 Surface/Both shell modes are unchanged. STL imports are included: crease detection runs on the 10° segmentation patches the app already builds, and dec. 10 covers their facets. |
+| 2 | Reader | **A1eq exactly as frozen in stressbench commit `a4f9781`, with no retuning.** The fit is a cubic u, nodes weighted by (mean adjacent occupancy)⁴, patch radius 0.3·ρ clamped to [2.5, 4.5] cells, Gaussian width radius/1.75, traction weight β = 1 within a 30° normal cone (collocation width 1 cell), and exact traction projection at the point. The ¾-cell tangential ring average applies where ρ ≥ 6 cells. A crease is a vertex where two CAD faces' corner normals differ by more than 20°; the curvature estimate skips samples on faces meeting the evaluation face at a sharp edge, and crease vertices are refitted with a quadratic. It is ported into core as `crates/filasim-core/src/surfrecover.rs`, and the stressbench readers switch to the port. |
+| 3 | What is scored | Every corner of the box's **scored triangles**. These are triangles of the box's surface mesh (the re-tessellated one when dec. 9 applies) that meet four conditions: the centroid is inside the box; the triangle carries no BC; every corner is at least 2 driver cells from every ARTIFICIAL cut face (`plan.open`); and the centroid is outside the run's excluded cells (§27 dec. 12). The headline is the max over corners of the field kind on screen (σ₁ or von Mises), or the min for SF. SF is evaluated from the recovered tensor through `strength::sf_from_stress`. The overlay draws exactly these corner values on the scored triangles, with the rest masked grey, so `max(drawn) ≤ reported` holds by construction. |
+| 4 | Gate | ρ = A1eq's edge-aware curvature radius at the headline corner, in box cells. **ρ < N = 10 → nest.** N is fixed here, before any validation run. §10 measured A1u within ±2 % at 10 cells per radius and −4 … −9 % at 5. The groove passed at 8 only with fine facets, so 10 is the margin. The signal is purely geometric (no solve enters it): 4.0 / 8.0 on the groove at drivers 0.5 / 0.25, 89–161 on the hook (never fires), ∞ on T12. |
+| 5 | Nested box | The nested box is refine 4 of the first box's cells (h/16 at the default tier) and ±8 first-box cells wide. It is centred on the headline corner and **shifted, never shrunk**, so every face stays at least 3 first-box cells (`DRIVEN_EXCL_CELLS` + 1) inside the first box's artificial cut faces. A nested face that reaches one of those cuts would read the cut as the part's own surface; that is §14's one ⚠ run. Faces the first box shares with the analysis-grid boundary stay closed, as in §27. The nested box is driven by the first box's solution through the unchanged §27 driver, inheriting the first box's material. **At most one nesting.** Its cells are counted against the same cap. |
+| 6 | Under-resolved | If ρ is still under N in the deepest box, or the nested box cannot run (over the cap, or a refusal), the card shows the interval **A1eq → max(A1eq, raw cell max)**. It also says "feature under-resolved: X cells per radius — quote the upper value". On the groove the raw cell max never read more than 1.1 % low (−1.1 … +25 %) where A1eq read −9.8 … +1.2 %, so the upper end is the safe one to quote. |
+| 7 | Card | The headline is A1eq. Under it go: one line "resolved at X cells per radius (ρ ≈ r mm) · box h … · refined once / twice"; the deepest box's raw cell max, labelled as such; and the facet line (dec. 10). Driver slip, face agreement and peak-near-face are shown for the deepest box; the first box's go to the log. The validated band ("−5 … +6 % on the stressbench families") appears only after §28.3 passes, and is removed if it does not. |
+| 8 | Re-tessellation | **STEP imports only.** Before the first box solves, each **curved** CAD face (finite ρ_f) whose working-mesh triangles reach into the box gets a per-face meshStep override: `normalDeviation_f = clamp(h_f / ρ_f, 2°, global)` and `maxEdge_f = min(global, 40·h_f)`. The second term lifts meshStep's `maxEdge/40` floor. ρ_f is the face's smallest curvature radius inside the box, from the same estimator as dec. 4 run on the imported working mesh (geometry only, no solve). h_f is the first box's cell, or **a quarter of it** on faces with ρ_f < N·h_box. Those are the only faces that can trip the gate, so one re-tessellation per probe serves both levels. Planar faces are not touched. The 2° floor bounds the triangle count on large-radius faces: kinks of 2° every few cells. §14's 2° and 5° tessellations read the same on the two placements tried. |
+| 9 | Mesh swap | The re-tessellated part (whole, watertight) **replaces the working mesh for the box only**: voxelization, BC re-application, A1eq and overlay. The global grid and solution are untouched. BCs carry over by CAD face. A BC with triangles inside the box that does not cover whole CAD faces refuses the swap; the box then runs on the imported facets, and the card says so. |
+| 10 | Facet note | When the swap did not happen (STL, a meshStep without the option, or a refused swap), the card says "read on the imported facets — a deep box can over-read a faceted fillet". Over-reading is the measured direction (+5 … +12 % on the groove at 15°). |
+| 11 | Grid-boundary click | `submodel::plan` clamps the click 1e-9·h inside the grid. Today a click on a face lying exactly on the grid's last node plane is refused with `OutsideGrid` (stressbench §12.5; e.g. the hook's top face at h = 0.5). This is a no-op for every interior click. |
+| 12 | Authority | Unchanged (§27 dec. 17): strictly nothing outside the card. |
+| 13 | Cost | **When the gate fires:** one more box (≈ 0.3–0.6 M cells, roughly 20 s in wasm, an estimate) and one meshStep pass over the whole STEP. That pass takes about the import's time, and it is spent whether or not the gate fires. **Every probe:** the A1eq read (≈ 1–4 s). |
+
+### 28.2 meshStep 0.1.2: per-face overrides
+
+`importStep(src, { faceOverrides })`, with `faceOverrides: Record<stepEntityId, { normalDeviation?, maxEdge?, surfaceDeviation? }>`. Each overridden face's mesher runs with that face's values. The edge pass already samples every B-rep edge once, at the finest target of its adjacent faces (`edgeMaxLen`); it now includes the overrides, so a shared edge stays one polyline and the mesh stays watertight. **Default output must stay bit-identical** (`test/char.ts`).
+
+InFEAll pins `meshstep@0.1.1` from npm, so the app feature-detects the option and falls back to dec. 10 until 0.1.2 is published and the pin is moved. Publishing is Stefan's step.
+
+### 28.3 Validation (pre-registered 2026-10-05, before any run of the production path)
+
+**Entry point.** The core function the wasm probe calls, driven by stressbench. The global solve uses the app's tessellation; the box uses dec. 8's re-tessellation, made with the meshStep source carrying the 0.1.2 option, through the app's `stepConvert` path. The face set and ρ_f come from the production code. Rotated placements rotate the re-tessellated mesh with the part.
+
+**Seen families:**
+
+* **T7/T8 shaft fillets:** 18 cases at their §10.6 configurations, σ₁.
+* **Hook:** 15 placements × drivers 0.5 / 0.25, von Mises against Ansys.
+* **T12:** sharp and chamfer30 sections, LC-A / LC-C, 9 placements × 0.5 / 0.25, σ₁ exact.
+* **Groove:** 15 placements × 2 drivers × 3 load cases, von Mises against the axisymmetric reference.
+
+**Held-out part: a U-notched shaft, new, never run before this entry.**
+
+* **Geometry:** Ø16 × 50 mm along x, with a U-notch at x = 25: depth 2 mm (root Ø12), root radius 0.4 mm, parallel flanks 0.8 mm apart, sharp 90° mouth edges.
+* **Material and support:** steel, E 200 GPa, ν 0.3, fixed at x = 0.
+* **Load cases:**
+  * LC1: 100 N transverse on the x = 50 face;
+  * LC2: 100 MPa axial pull on the x = 50 face;
+  * LC3: 5000 N·mm torque about x on that face.
+* **Reference:** the in-house axisymmetric-harmonic Q9 ladder on an exact-arc block mesh, with GCI reported; von Mises at the root, σ₁ alongside.
+* **Model:** the STEP is written by a script (no CAD kernel is installed) and imported through meshStep like the groove.
+* **Runs:** 15 placements (the 8 sub-cell offsets and 7 rotations of §13.5) × drivers 0.5 / 0.25 × 3 load cases = 90 runs.
+
+**Pass rule.** On **every** run of every family, at the default tier (refine 4, ±8, clicked at that placement's painted max), the deep-probe headline must read within **−5 … +6 %** of the reference, in each family's own field kind as listed above. Reported beside it: how often the gate fired, the cells per radius reached, the cells, and the time.
+
+**Port fidelity.** On the §12 / §13 inputs (same mesh, no re-tessellation, gate off) the core port must reproduce the bench reader within 0.1 points.
+
+**Shipping-path guards.**
+
+* `regbench --check` at +0.000 %.
+* `node scripts/preflight.mjs` green after `npm run wasm`.
+* smoke-wasm gains the deep-probe contract:
+  * the Solid headline is A1eq;
+  * drawn ≤ reported;
+  * the nested box stays inside the first box's cuts;
+  * the gate stays off on a flat bar;
+  * As-printed is unchanged.
+
+**If the held-out part fails, nothing is tuned against it.** The result is reported here, and work stops for Stefan's decision, as it did after §13.
+
+### 28.4 Build order
+
+1. Core port (`surfrecover.rs`) and the port-fidelity check.
+2. Core probe orchestration: the gate, the nested box, the face-ρ request and the BC face mapping.
+3. meshStep `faceOverrides`, in its own repo: local commit, version 0.1.2, not published.
+4. Wasm API, worker, store and card; smoke test.
+5. Validation per §28.3 → `docs/stressbench-results.md` §15, with the measured numbers written back here.
