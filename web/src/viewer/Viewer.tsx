@@ -110,6 +110,7 @@ export function Viewer() {
     sceneEvents.onRegions = (r) => scene.setRegions(r);
     sceneEvents.onViewState = (mode, scale) => scene.setViewState(mode, scale);
     sceneEvents.onVoxelMesh = (hull, edges, density) => scene.setVoxelMesh(hull, edges, density);
+    sceneEvents.onGapCells = (centers, h) => scene.setGapCells(centers, h);
     sceneEvents.onBuildGhost = (p) => scene.setBuildGhost(p);
     sceneEvents.onBuildActive = (p, m) => scene.setBuildActive(p, m);
     sceneEvents.onPeelMap = (p, v, max) => scene.setPeelMap(p, v, max);

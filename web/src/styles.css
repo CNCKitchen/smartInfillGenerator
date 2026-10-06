@@ -2361,6 +2361,87 @@ button.linkbtn {
   color: var(--ink);
 }
 
+/* Error, notice and the thin-gap alert stack instead of covering each other;
+   inside the stack the toasts flow, the stack holds the old position. */
+.toaststack {
+  position: absolute;
+  bottom: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  /* Clear of the corner chips (same reserve as the support banner). */
+  max-width: min(560px, calc(100% - 260px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.toaststack .toast {
+  position: static;
+  transform: none;
+  max-width: 100%;
+}
+
+/* The support pill can wrap to two lines: keep the stack above it. */
+.supportbanner ~ .toaststack {
+  bottom: 66px;
+}
+
+/* Setup / Mesh views: the wireframe chip row sits bottom-left, above the
+   section chip — clear it too. */
+.wirechip ~ .toaststack {
+  bottom: 88px;
+}
+
+.supportbanner ~ .playchip ~ .toaststack {
+  bottom: 92px;
+}
+
+/* DESIGN §28.6: a gap the voxel grid cannot resolve. Amber so it reads as a
+   warning (red stays for errors), and it is a button: it opens the Mesh view
+   with the critical voxels painted red. */
+.toast.gapalert {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  background: #fbecd0;
+  border: 1px solid var(--amber);
+  border-left: 5px solid var(--amber);
+  color: #5a3604;
+  box-shadow: 0 2px 8px rgba(201, 123, 16, 0.25);
+}
+
+.gapalert .ga-body {
+  flex: 1;
+  line-height: 1.4;
+}
+
+.gapalert .ga-act {
+  flex: none;
+  padding: 5px 10px;
+  border-radius: var(--r);
+  background: var(--amber);
+  color: #fff;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.gapalert:hover .ga-act {
+  background: #a9670d;
+}
+
+.gapalert .ga-x {
+  flex: none;
+  padding: 0 2px;
+  border: none;
+  background: none;
+  color: #8a5a12;
+  font-size: 14px;
+  cursor: pointer;
+}
+
 /* ---------------- inspector (results) ---------------- */
 
 .inspector {

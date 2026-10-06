@@ -230,6 +230,9 @@ export class SceneManager {
   // DESIGN §27 local refinement: the box outline, the refined hull, and the
   // right-click pick handler that starts one.
   private refineBoxLines: THREE.LineSegments | null = null;
+  /** §28.6: the critical voxels, red — shown in the Mesh view only. */
+  private gapGroup = new THREE.Group();
+  private gapDisposables: { dispose(): void }[] = [];
   private readonly refineGroup = new THREE.Group();
   private refineDisposables: { dispose(): void }[] = [];
   private refineHullOn = false;
@@ -2856,6 +2859,95 @@ export class SceneManager {
     return out;
   }
 
+  /** DESIGN §28.6: paint the voxels that leave a gap in the part unresolved
+   *  red, and frame them. Two passes: opaque cubes slightly larger than a
+   *  cell (they win over the hull faces they sit on), and a faint copy drawn
+   *  through everything, so a bridged cell buried inside the hull still shows
+   *  where it is. Mesh view only (`refreshView`). `null` clears. */
+  setGapCells(centers: Float32Array | null, h: number) {
+    for (const d of this.gapDisposables) d.dispose();
+    this.gapDisposables = [];
+    this.gapGroup.clear();
+    if (this.gapGroup.parent) this.scene.remove(this.gapGroup);
+    const n = centers ? centers.length / 3 : 0;
+    if (centers && n > 0 && h > 0) {
+      const geo = new THREE.BoxGeometry(1.04 * h, 1.04 * h, 1.04 * h);
+      const solid = new THREE.MeshStandardMaterial({
+        color: 0xd8341c,
+        emissive: 0x5a0d02,
+        roughness: 0.6,
+        metalness: 0,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const xray = new THREE.MeshBasicMaterial({
+        color: 0xff3b1f,
+        transparent: true,
+        opacity: 0.22,
+        depthTest: false,
+        depthWrite: false,
+      });
+      this.gapDisposables.push(geo, solid, xray);
+      const m = new THREE.Matrix4();
+      const lo = [Infinity, Infinity, Infinity];
+      const hi = [-Infinity, -Infinity, -Infinity];
+      const meshes = [new THREE.InstancedMesh(geo, solid, n), new THREE.InstancedMesh(geo, xray, n)];
+      for (let i = 0; i < n; i++) {
+        const [x, y, z] = [centers[3 * i], centers[3 * i + 1], centers[3 * i + 2]];
+        m.makeTranslation(x, y, z);
+        for (const im of meshes) im.setMatrixAt(i, m);
+        for (const [d, v] of [x, y, z].entries()) {
+          lo[d] = Math.min(lo[d], v - h / 2);
+          hi[d] = Math.max(hi[d], v + h / 2);
+        }
+      }
+      meshes[1].renderOrder = 6;
+      for (const im of meshes) {
+        im.instanceMatrix.needsUpdate = true;
+        im.computeBoundingSphere();
+        this.gapGroup.add(im);
+      }
+      this.scene.add(this.gapGroup);
+      // Frame the cells with some context around them.
+      const pad = Math.max(6 * h, 0.4 * Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]));
+      this.frameBox([lo[0] - pad, lo[1] - pad, lo[2] - pad, hi[0] + pad, hi[1] + pad, hi[2] + pad]);
+    }
+    this.refreshView();
+  }
+
+  /** Re-centre the orbit on box `b` ([lo, hi]) and fit it to the viewport,
+   *  keeping the view direction — `fitView` for a region instead of the part. */
+  frameBox(b: [number, number, number, number, number, number]) {
+    if (!this.camera || !this.controls) return;
+    const center = new THREE.Vector3((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2);
+    const dir = this.camera.position.clone().sub(this.controls.target);
+    if (dir.lengthSq() < 1e-12) dir.set(0.7, -0.8, 0.55);
+    dir.normalize();
+    this.camera.position.copy(center).addScaledVector(dir, this.bboxDiag * 2.2);
+    this.controls.target.copy(center);
+    this.camera.near = this.bboxDiag / 100;
+    this.camera.far = this.bboxDiag * 50;
+    this.camera.lookAt(center);
+    this.camera.updateMatrixWorld();
+    const right = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0);
+    const up = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 1);
+    let ex = 0;
+    let ey = 0;
+    const p = new THREE.Vector3();
+    for (let i = 0; i < 8; i++) {
+      p.set(b[i & 1 ? 3 : 0], b[i & 2 ? 4 : 1], b[i & 4 ? 5 : 2]).sub(center);
+      ex = Math.max(ex, Math.abs(p.dot(right)));
+      ey = Math.max(ey, Math.abs(p.dot(up)));
+    }
+    const aspect = this.viewH > 0 ? this.viewW / this.viewH : 1;
+    this.camera.zoom = 1;
+    this.orthoHalf = Math.max(ey, ex / aspect, 1e-6) * 1.08;
+    this.updateFrustum();
+    this.controls.update();
+    this.lastOrbitPivot = center.clone();
+  }
+
   /** The refinement box outline, drawn as soon as the user picks a point so the
    *  size slider has something to move. `null` clears it. */
   setRefineBox(lo: [number, number, number] | null, hi?: [number, number, number]) {
@@ -3381,6 +3473,7 @@ export class SceneManager {
     // (no need to look under or through the model).
     this.mesh.visible = !voxResult && !hideHull && !this.results.peelMap;
     this.results.voxelGroup.visible = this.viewMode === "mesh";
+    this.gapGroup.visible = this.viewMode === "mesh";
     if (this.results.voxRes) this.results.voxRes.group.visible = voxResult;
     // Wireframe overlay: undeformed model views only (its lines are built from
     // the rest shape, so it would not track a deformed result).

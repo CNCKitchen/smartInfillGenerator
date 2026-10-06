@@ -35,6 +35,9 @@ pub const FLAG_AREA_CELLS: f64 = 1.0;
 pub struct GapSite {
     /// Midpoint of the open segment (in the gap).
     pub mid: [f64; 3],
+    /// Unit direction of the segment (wall to wall); the walls sit at
+    /// `mid ∓ dir · width / 2`.
+    pub dir: [f64; 3],
     /// Wall-to-wall distance along the sample's normal (mm).
     pub width: f64,
     /// Wall area the sample stands for (mm²).
@@ -128,6 +131,38 @@ fn summarize<'a>(h: f64, sites: impl Iterator<Item = &'a GapSite>) -> GapSummary
         }
     }
     out
+}
+
+/// The analysis cells that make the in-body gaps unresolved — what the app
+/// paints red: every SOLID cell met by an in-body site's segment, walls
+/// included (sampled every h/4). On a bridged gap these are the cells that
+/// fill it; on an open one, the partial wall cells either side. Sorted cell
+/// indices, at most `cap`.
+pub fn critical_cells(scan: &GapScan, grid: &VoxelGrid, cap: usize) -> Vec<usize> {
+    let mut set = std::collections::BTreeSet::new();
+    'sites: for s in scan.sites.iter().filter(|s| s.in_body) {
+        let k = ((s.width / (0.25 * grid.h)).ceil() as usize).max(1);
+        for i in 0..=k {
+            let t = s.width * (i as f64 / k as f64 - 0.5);
+            let p = [s.mid[0] + t * s.dir[0], s.mid[1] + t * s.dir[1], s.mid[2] + t * s.dir[2]];
+            let c: [f64; 3] = std::array::from_fn(|d| ((p[d] - grid.origin[d]) / grid.h).floor());
+            if c.iter().any(|&v| v < 0.0) {
+                continue;
+            }
+            let (x, y, z) = (c[0] as usize, c[1] as usize, c[2] as usize);
+            if x >= grid.nx || y >= grid.ny || z >= grid.nz {
+                continue;
+            }
+            let ci = grid.cell_index(x, y, z);
+            if grid.scale[ci] > 0.0 {
+                set.insert(ci);
+                if set.len() >= cap {
+                    break 'sites;
+                }
+            }
+        }
+    }
+    set.into_iter().collect()
 }
 
 /// Shell id per triangle: connected components over vertices welded at
@@ -239,7 +274,7 @@ pub fn scan(mesh: &TriMesh, bvh: &WindingBvh, grid: &VoxelGrid) -> GapScan {
                     continue; // the segment runs through material: a wall, not a gap
                 }
                 let q = [p[0] + w * d[0], p[1] + w * d[1], p[2] + w * d[2]];
-                out.push(GapSite { mid, width: w, area, in_body: shell[i] == shell[j as usize], bridged: bridged(grid, p, q) });
+                out.push(GapSite { mid, dir: d, width: w, area, in_body: shell[i] == shell[j as usize], bridged: bridged(grid, p, q) });
             }
         };
         // Rows across e1 at ≤ h, each row's span along e2 split at ≤ h; a
@@ -424,6 +459,23 @@ mod tests {
         let (_, b) = run(&flipped, 0.5);
         assert!((a.in_body_area - b.in_body_area).abs() < 1e-9);
         assert_eq!(a.narrowest.map(|n| n.0), b.narrowest.map(|n| n.0));
+    }
+
+    #[test]
+    fn critical_cells_are_the_solid_cells_across_the_slot() {
+        let m = slotted();
+        let grid = VoxelGrid::voxelize(&m, 0.5);
+        let s = scan(&m, &WindingBvh::build(&m), &grid);
+        let cells = critical_cells(&s, &grid, usize::MAX);
+        assert!(!cells.is_empty());
+        for &ci in &cells {
+            assert!(grid.scale[ci] > 0.0);
+            let x = grid.origin[0] + ((ci % grid.nx) as f64 + 0.5) * grid.h;
+            assert!((x - 5.0).abs() < 1.0, "cell at x {x} is not at the slot");
+        }
+        // Nothing to paint once the grid resolves the slot.
+        let fine = VoxelGrid::voxelize(&m, 0.25);
+        assert!(critical_cells(&scan(&m, &WindingBvh::build(&m), &fine), &fine, usize::MAX).is_empty());
     }
 
     #[test]

@@ -225,6 +225,9 @@ export interface EngineRequests {
   stepSource: Empty;
   /** DESIGN §28.6: the thin-gap scan over the whole part (needs a grid). */
   gapReport: Empty;
+  /** DESIGN §28.6: centres of the cells that leave the in-body gaps
+   *  unresolved, for the Mesh view to paint red. */
+  gapCells: Empty;
   /** The refined box drawn in place: either its own voxel hull or the part
    *  surface clipped to the box, both carrying the refined field. */
   refineOverlay: { kind: string; surface: RefineSurface };
@@ -362,6 +365,7 @@ export interface EngineResponses {
   setRefineSurface: void;
   stepSource: Uint8Array | null;
   gapReport: GapReport;
+  gapCells: { centers: Float32Array; h: number };
   refineOverlay: RefineOverlay;
   clearRefine: void;
 }

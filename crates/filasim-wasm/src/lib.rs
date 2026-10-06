@@ -1705,6 +1705,24 @@ impl Model {
         }
     }
 
+    /// DESIGN §28.6, shown on request: the centres of the analysis cells that
+    /// leave the in-body gaps unresolved (`thingap::critical_cells`), xyz per
+    /// cell, for the Mesh view to paint red. At most 200 000 cells.
+    pub fn gap_cells(&mut self) -> Result<Vec<f32>, JsValue> {
+        self.ensure_gap_scan()?;
+        let (grid, _) = self.grid.as_ref().ok_or_else(|| err("no grid"))?;
+        let scan = self.gap_scan.as_ref().ok_or_else(|| err("no gap scan"))?;
+        let cells = filasim_core::thingap::critical_cells(scan, grid, 200_000);
+        let mut out = Vec::with_capacity(3 * cells.len());
+        for ci in cells {
+            let (x, y, z) = (ci % grid.nx, (ci / grid.nx) % grid.ny, ci / (grid.nx * grid.ny));
+            for (d, i) in [x, y, z].into_iter().enumerate() {
+                out.push((grid.origin[d] + (i as f64 + 0.5) * grid.h) as f32);
+            }
+        }
+        Ok(out)
+    }
+
     /// DESIGN §28.6 dec. 19: the thin-gap summary over the whole part for the
     /// result notice — in-body gaps the analysis grid has fewer than three
     /// cells across (flagged), and gaps between bodies (information: what the

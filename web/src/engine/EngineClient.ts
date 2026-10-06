@@ -552,6 +552,12 @@ export class EngineClient {
     return this.call({ op: "gapReport" });
   }
 
+  /** DESIGN §28.6 — centres (xyz per cell) and size of the cells that leave
+   *  the in-body gaps unresolved. */
+  gapCells(): Promise<{ centers: Float32Array; h: number }> {
+    return this.call({ op: "gapCells" });
+  }
+
   /** The refined box drawn in place — the part surface clipped to the box, or
    *  the sub grid's own voxel hull — with its field and its displacements. */
   refineOverlay(kind: string, surface: RefineSurface): Promise<RefineOverlay> {

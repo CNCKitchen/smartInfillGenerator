@@ -1892,6 +1892,12 @@ console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project
     assert(Math.abs(rep.resolvingH - 0.8 / 3) < 0.01, `the fix is voxel ≤ width/3 (${rep.resolvingH.toFixed(3)} mm)`);
     assert(Math.abs(rep.inBodyArea - 48) < 3, `both slot walls, 6 × 4 mm each (${rep.inBodyArea.toFixed(1)} mm²)`);
     assert(rep.betweenArea === 0, "no gap between bodies in one body");
+    // The cells the Mesh view paints red: solid cells across the slot only.
+    const cells = slot.gap_cells();
+    assert(cells.length > 0 && cells.length % 3 === 0, `critical voxels listed (${cells.length / 3})`);
+    let offSlot = 0;
+    for (let i = 0; i < cells.length; i += 3) if (Math.abs(cells[i] - 10.4) > 1.0) offSlot++;
+    assert(offSlot === 0, `every critical voxel sits at the slot (${offSlot} elsewhere)`);
     const card = JSON.parse(slot.local_refine(JSON.stringify({
       x: 10.4, y: 3, z: 2, halfCells: 8, refine: 4, cellCap: 8_000_000, kind: "vm", printed: null,
     })));
@@ -1906,6 +1912,7 @@ console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project
     assert(JSON.parse(slot.solve()).converged, "slotted bar solve at 0.25 converged");
     const fine = JSON.parse(slot.gap_report());
     assert(fine.flagged === false && fine.sites === 0, `at 0.25 mm (3.2 voxels) the slot is resolved (${fine.sites} sites)`);
+    assert(slot.gap_cells().length === 0, "nothing to paint red once the grid resolves the slot");
     console.log(`  §28.6 slot: ${rep.sites} sites, ${rep.inBodyArea.toFixed(1)} mm², ${rep.bridged ? "bridged" : "open"}, scan ${ms} ms`);
     slot.free();
 

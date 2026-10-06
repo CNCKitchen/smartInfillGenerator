@@ -621,6 +621,13 @@ self.onmessage = async (ev: MessageEvent<EngineWorkerRequest>) => {
       case "gapReport":
         reply(msg, JSON.parse(requireModel().gap_report()));
         return;
+      case "gapCells": {
+        const m = requireModel();
+        const centers = m.gap_cells();
+        const h = JSON.parse(m.gap_report()).h as number;
+        reply(msg, { centers, h }, [centers.buffer]);
+        return;
+      }
       case "refineOverlay": {
         const m = requireModel();
         type F32 = Float32Array<ArrayBufferLike>;

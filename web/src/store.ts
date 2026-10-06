@@ -832,6 +832,11 @@ interface AppState {
   importingStep: boolean;
   error: string | null;
   notice: string | null;
+  /** DESIGN §28.6: the analysis grid does not resolve a gap inside the part
+   *  (set after a solve; its own banner, clickable). */
+  gapAlert: GapReport | null;
+  /** How many critical voxels the Mesh view is painting red (null = none). */
+  gapShown: number | null;
   check: CheckReport | null;
   stats: SolveStats | null;
   hasResult: boolean;
@@ -1391,6 +1396,11 @@ interface AppState {
   /** Open a `.filasim` project: restore model, settings, design, and results. */
   openProject(file: File): Promise<void>;
   setViewMode(mode: ViewMode): Promise<void>;
+  /** §28.6: switch to the Mesh (voxel) view and paint the voxels that leave
+   *  the flagged gaps unresolved red, framed in the view. */
+  showGapVoxels(): Promise<void>;
+  /** Close the thin-gap banner and drop its red voxels. */
+  dismissGapAlert(): void;
   setWireframe(on: boolean): void;
   setSmoothShading(on: boolean): void;
   setFeatureEdges(on: boolean): void;
@@ -1897,6 +1907,9 @@ function appendLog(set: SetState, msg: string) {
  *  the log: that is how an assembly fuses into one part, which is wanted.
  *  Display-only — a scan that fails never blocks a result. */
 async function reportThinGaps(set: SetState, get: () => AppState): Promise<void> {
+  // A new grid or solution: whatever was flagged or painted before is stale.
+  sceneEvents.onGapCells?.(null, 0);
+  set({ gapAlert: null, gapShown: null });
   let g: GapReport;
   try {
     g = await engine.gapReport();
@@ -1904,13 +1917,7 @@ async function reportThinGaps(set: SetState, get: () => AppState): Promise<void>
     return;
   }
   if (g.flagged && g.widthMm !== null && g.at && g.resolvingH !== null) {
-    const at = `${g.at.x.toFixed(1)}, ${g.at.y.toFixed(1)}, ${g.at.z.toFixed(1)}`;
-    const msg =
-      `The voxel grid has fewer than 3 voxels across a gap in the part ` +
-      `(narrowest ${formatQ(g.widthMm, "length")} near ${at}, ` +
-      `${g.bridged ? "filled in by the voxel model" : "left open but not resolved"}). ` +
-      `Stresses near it read LOW. A voxel size of ${formatQ(g.resolvingH, "length")} or less resolves it.`;
-    if (!(get().notice ?? "").includes(msg)) set({ notice: [get().notice, msg].filter(Boolean).join(" ") });
+    set({ gapAlert: g });
     appendLog(
       set,
       `  thin gap: ${g.inBodyArea.toFixed(1)} mm² of wall under 3 voxels across inside a body ` +
@@ -2075,6 +2082,9 @@ export interface SceneEvents {
     edges: Float32Array | null,
     density?: Float32Array | null
   ) => void;
+  /** §28.6: the critical voxels (centres, cell size) painted red in the Mesh
+   *  view and framed; null clears them. */
+  onGapCells?: (centers: Float32Array | null, h: number) => void;
   /** Build-sim live preview: faint full-hull ghost (deactivated voxels). */
   onBuildGhost?: (positions: Float32Array | null) => void;
   /** Build-sim live preview: growing deformed active hull (printed voxels),
@@ -3398,7 +3408,10 @@ async function prebuildMeshView(set: SetState, get: () => AppState) {
  *  the whole set (engine stash included) and snap out of any result view. */
 function invalidateResults(set: (p: Partial<AppState>) => void, get: () => AppState) {
   clearEnvelopeCache();
+  sceneEvents.onGapCells?.(null, 0);
   set({
+    gapAlert: null,
+    gapShown: null,
     check: null,
     stats: null,
     hasResult: false,
@@ -4608,6 +4621,8 @@ export const useStore = create<AppState>((set, get) => ({
   importingStep: false,
   error: null,
   notice: null,
+  gapAlert: null,
+  gapShown: null,
   check: null,
   stats: null,
   hasResult: false,
@@ -4873,6 +4888,8 @@ export const useStore = create<AppState>((set, get) => ({
       sceneEvents.onRegions?.(null);
       sceneEvents.onAnimateMode?.(null);
       sceneEvents.onVoxelMesh?.(null, null);
+      sceneEvents.onGapCells?.(null, 0);
+      set({ gapAlert: null, gapShown: null });
       sceneEvents.onOptShape?.(null, null);
       sceneEvents.onModelLoaded?.(model);
       // CAD colors + exact CAD edges ride separately from the model payload.
@@ -8574,6 +8591,27 @@ export const useStore = create<AppState>((set, get) => ({
   setWireframe(on) {
     set({ wireframe: on });
     sceneEvents.onWireframe?.(on);
+  },
+
+  async showGapVoxels() {
+    if (!get().gapAlert || get().busy) return;
+    await get().setViewMode("mesh");
+    if (get().viewMode !== "mesh") return;
+    try {
+      const { centers, h } = await engine.gapCells();
+      if (!get().gapAlert) return; // dismissed or re-solved meanwhile
+      sceneEvents.onGapCells?.(centers, h);
+      const n = centers.length / 3;
+      set({ gapShown: n });
+      appendLog(set, `  thin gap: ${n.toLocaleString()} voxels painted red in the Mesh view`);
+    } catch (e) {
+      set({ error: e instanceof Error ? e.message : String(e) });
+    }
+  },
+
+  dismissGapAlert() {
+    sceneEvents.onGapCells?.(null, 0);
+    set({ gapAlert: null, gapShown: null });
   },
 
   setSmoothShading(on) {
