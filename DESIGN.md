@@ -2628,3 +2628,18 @@ Code state: on branch `stressbench` only, nothing pushed. meshStep 0.1.2 (`faceO
    * the flag column in `s28`.
 3. Wasm, worker, store, card and notice; smoke-wasm.
 4. Validation per §28.7 → `docs/stressbench-results.md` §16, with the outcome written back here.
+
+### 28.8 Flag validation outcome (2026-10-06): PASS
+
+Run as pre-registered in §28.7 (`stressbench s28 --fam vnotch`; details in [docs/stressbench-results.md](docs/stressbench-results.md) §16).
+
+* **Reference checks.** The tilted mesher at 0° reproduces the U-notch reference to the printed digit. V-notch reference, von Mises: LC1 / LC2 / LC3 = 25.887 / 705.387 / 34.355 MPa, GCI ≤ 0.024 %. The STEP volume is −0.13 % against the exact value.
+* **Held-out V-notch.** The flags fell exactly as predicted from geometry: 45 of 45 at driver 0.5, 0 of 45 at 0.3.
+  * **Rule 1:** the 45 unflagged runs read −3.6 … +0.8 %, none outside the band. **Pass.**
+  * **Rule 2:** the pin in the bore gives 779.1 mm² between bodies and 0 in a body. **Pass.**
+* **Reported, not graded.** The flagged runs read −5.6 … +0.4 %, so 43 of 45 would have passed. On this 20° V every flagged site is open (not bridged), so the flag is conservative here. Scan cost: 0.02–0.03 s native per run; 67 ms in single-threaded wasm on the smoke bar.
+* **Implementation note, made before any held-out run.** Dec. 14's k² split was replaced by rows along the triangle's two short edges at ≤ h. The spacing is the same, without the quadratic count on sliver facets.
+* **Consequence (as pre-registered).** Dec. 7's band shows on unflagged deep-probe cards. It is restricted to readings made the way the validation made them: resolved, cut faces agreeing, and read on re-tessellated faces or facets already finer than the box.
+* **Seen families with the flag column:** pending; reported in results §16.4.
+
+**stressbench log (2026-10-06).** §28.6 thin-gap flag built (display only) and validated: the held-out V-notch passes both rules; the result-legend switches "material stress" and "surface recovery" were removed at Stefan's request. `docs/stressbench-results.md` §16.

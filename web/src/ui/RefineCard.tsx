@@ -218,6 +218,18 @@ function deepReading(d: RefineDeep, f: RefineDeepField, faceOk: boolean, gapFlag
         {d.gateFired && d.levels.length === 1 && " — the finer box could not run"}
       </div>
       <div className="refinequote">{facetLine}</div>
+      {/* §28 dec. 7, released by §28.7's pass: the band, only on a reading
+          made the way the validation made them — the grid resolves every gap
+          in the box, the feature is resolved, the cut faces agree, and the
+          surface is CAD-accurate (re-tessellated, or already finer). */}
+      {!gapFlag &&
+        faceOk &&
+        !f.interval &&
+        (d.surface === "retessellated" || (facets && !("skipped" in facets) && facets.faces === 0)) && (
+          <div className="refinequote">
+            Validated within −5 … +6 % of reference solutions on the stressbench parts (DESIGN §28.7).
+          </div>
+        )}
     </div>
   );
 }

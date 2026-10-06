@@ -95,6 +95,12 @@ $S unotchref --levels 4                              # its axisymmetric referenc
 $S s28 --fam shafts,hook,t12,groove --out s28_seen.md --save $B   # §28.3, seen families
 $S s28 --fam unotch --out s28_unotch.md --save $B                 # §28.3, held out
 $S s28diag --h 0.5                                   # why the U-notch fails at driver 0.5
+# §16: the thin-gap flag (DESIGN §28.6 / §28.7)
+node scripts/stressbench/gen-unotch-step.mjs target/stressbench-geom/vnotch.step 20 3 0.5 25 50 10   # held-out V-notch
+$S vnotchref --levels 3                              # 0° mesher check, STEP volume, reference
+$S s28bodies                                         # rule 2: a pin in a bore (two bodies)
+$S s28 --fam vnotch --h 0.5,0.3 --out s28_vnotch.md --save $B     # §28.7, held out
+$S s28 --fam shafts,hook,t12,groove,unotch --out s28_flags_seen.md --save $B   # flags on the seen families
 node scripts/stressbench/deep-step-check.mjs shaftWithGroove.step 54 56 0.5 25,5.5,0 11309.7,0,0 288.954   # wasm + meshStep end to end
 STRESSBENCH_THREADS=1 $S a1cost --save $B          # single-thread A1u cost
 $S a1sweep 1; $S a1sweep 2; $S a1audit; $S a1exact  # A1 tuning and diagnostics
@@ -1567,3 +1573,84 @@ held-out part, because the U-notch is now seen:
 
 **STOP.** The §28 code is committed on this branch only. master is untouched and nothing is pushed.
 meshStep 0.1.2 is unpublished.
+
+## 16. The thin-gap flag (DESIGN §28.6), validated on a new held-out part (2026-10-06)
+
+**Why:** this is Stefan's decision on §15.5. Bridging sub-cell gaps is wanted, because it is how an
+assembly analyzes as one part. So a gap the analysis grid cannot resolve is **flagged, not fixed**.
+DESIGN §28.6 records the flag, and §28.7 pre-registered its test (commit `619d46b`) before any of
+it ran.
+
+### 16.1 What was built
+
+| piece | where |
+|---|---|
+| the scan (dec. 14–17) | `filasim-core/src/thingap.rs`; `WindingBvh::first_hit` (segment query, two-sided Möller–Trumbore) |
+| result notice + log (dec. 19) | wasm `gap_report()`, `store.reportThinGaps` after every solve and optimize |
+| card (dec. 18) | every refine report carries `gap` (the scan summed over the first box). A flagged card leads with "Likely reads low …, set the voxel size to w/3 or less", greys the number, and drops the cells-per-radius line |
+| band (dec. 7, released by §16.3) | shown only on unflagged, resolved deep-probe cards whose cut faces agree, read on re-tessellated faces (or facets already finer than the box) |
+
+* **Sampling, an implementation change made before any held-out run:** rows along the
+  triangle's two short edges at ≤ h, each row split at ≤ h. This replaces the k² sub-triangles
+  of dec. 14, which would have put 2,500 samples on one 24.6 × 0.2 mm sliver facet. The spacing
+  is the same (≤ h).
+* **Guards:**
+  * `regbench --check` gives +0.000 % on all 91 quality metrics against `619d46b`, and preflight
+    is green.
+  * smoke-wasm (509 ok) gains a §28.6 block, which checks five things:
+    * a 0.8 mm slot is flagged at 0.5 mm voxels (1.60 cells across, 47.7 mm² of wall), in the
+      report and on a card in the slot;
+    * a box away from the slot is not flagged;
+    * the slot gives 0 sites at 0.25 mm;
+    * a round groove gives 0 sites;
+    * a 0.4 mm gap between two bodies is information only.
+  * 8 unit tests:
+    * a slot, a small hole, two bodies;
+    * a round groove and a fillet (no sites);
+    * the U-notch, flagged at 1.6 cells and not at 3.2;
+    * facet orientation;
+    * bridging read from the grid.
+* **Cost:**
+  * 0.02–0.03 s per V-notch run (native, 16 threads);
+  * 67 ms single-threaded wasm on the smoke test's slotted bar (1,403 sites);
+  * 0.19 s for the bodies check (37 k triangles).
+
+### 16.2 Reference work (`s28_vnotch_ref.md`)
+
+* **The tilted-flank mesher at 0°** reproduces the U-notch reference to the printed digit:
+  * von Mises 41.818 / 616.889 / 55.219 MPa;
+  * σ₁ 46.867 / 691.827 / 31.881 MPa.
+* **The V-notch STEP** goes through meshStep closed: 19,488 triangles, 7 faces, volume −0.126 % against
+  the exact solid of revolution (15° facets). At 0° the generator's output is byte-identical to
+  the U-notch file.
+* **Reference, levels 0–3,** von Mises:
+  * LC1: 25.887 MPa (GCI 0.024 %);
+  * LC2: 705.387 MPa (GCI 0.001 %);
+  * LC3: 34.355 MPa (GCI 0.001 %).
+
+  A level-4 run was abandoned (7 GB, > 40 min). The harness computes its reference from levels
+  0–3, as it did for the U-notch.
+
+### 16.3 Held-out V-notched shaft: PASS (`s28_vnotch.md`)
+
+Ø20 × 50, V-notch at x = 25: depth 3, root r 0.5, flanks 10° off radial. The gap is 0.98 mm across
+at the root tangents and 1.90 mm at the mouth. 15 placements × 2 drivers × 3 load cases, von Mises
+against §16.2.
+
+| driver | flagged | error range | outside −5 … +6 |
+|---|---|---|---|
+| 0.5 (root gap 2.0 cells) | **45 of 45**: 2.1 cells across the narrowest flagged gap, 29–46 mm² of wall in the first box, all "open" (the grid fills less than half of it) | −5.6 … +0.4 | 2, both flagged (LC2 off505050 −5.6, LC1 robl −5.4) |
+| 0.3 (3.3 cells) | **0 of 45** | −3.6 … +0.8 | 0 |
+
+* **Rule 1:** 45 unflagged runs (≥ 30, so conclusive), none outside −5 … +6 %. **Pass.**
+* **Rule 2:** the pin in the bore gives 779.1 mm² between bodies and 0 in a body. **Pass.**
+
+What it shows:
+
+1. **The flags fell exactly where the geometry said they would,** at every placement and rotation.
+2. **The flag is conservative on this part.** 43 of the 45 flagged runs would have passed. A V that opens
+   at 20° is not bridged: every flagged site reads open, and the driver stays close. On the
+   U-notch, the same 1.6–2 cells meant −49 %. The flag does not try to tell these apart. Below 3
+   cells it says "not resolved here", which is true of both.
+3. **The deep probe's claim with the flag:** within −5 … +6 % on every run the flag leaves
+   unflagged. That covers 45 new held-out runs, plus the seen families' runs (§16.4).
