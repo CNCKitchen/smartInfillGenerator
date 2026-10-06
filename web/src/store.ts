@@ -763,14 +763,18 @@ interface AppState {
   /** Material (occupancy-decoupled) stress display: report the true material
    *  stress at finite-cell cut cells (eps ÷ occupancy) instead of the
    *  occupancy-scaled value — removes the curved-skin staircase stripes.
-   *  Display-side only; the safety factor is unchanged. */
+   *  Display-side only; the safety factor is unchanged. ALWAYS ON since
+   *  2026-10-06: the occupancy-scaled alternative under-reads every cut cell,
+   *  and the switch confused experts. The engine setter stays for tests. */
   materialStress: boolean;
   /** Paint the SURFACE-RECOVERED field instead of the raw read-back: every
    *  boundary cell shows a patch fit of the clean interior around it rather
    *  than its own staircase-polluted reading. Off by default — the fit is
    *  degree-1, so it reads a stress CONCENTRATION low (see the wasm
    *  `surface_recovery` note); the recovered value is still what the
-   *  mesh-stability band is measured from. Display-side only. */
+   *  mesh-stability band is measured from. Display-side only. ALWAYS OFF
+   *  since 2026-10-06 (no switch): painting a field that reads peaks low is
+   *  the unsafe picture; the recovered value still feeds the band. */
   surfaceRecovery: boolean;
   /** Include the interlayer SHEAR term in the layer-adhesion criterion
    *  (DESIGN §15 dec. 1). Off = pure tension across the layers. Affects the
@@ -1264,8 +1268,6 @@ interface AppState {
   setStrainLayer(layer: number): Promise<void>;
   setSmoothStress(on: boolean): void;
   setLayerShear(on: boolean): void;
-  setMaterialStress(on: boolean): void;
-  setSurfaceRecovery(on: boolean): void;
   /** Flip between smooth and discrete (banded) result contours. */
   toggleBandedContour(): void;
   /** Set the discrete band count (turns banding on); clamped to MIN..MAX. */
@@ -6136,38 +6138,6 @@ export const useStore = create<AppState>((set, get) => ({
     })();
   },
 
-  setSurfaceRecovery(on) {
-    set({ surfaceRecovery: on });
-    if (!get().model) return;
-    void (async () => {
-      await engine.setSurfaceRecovery(on);
-      // Pure post-processing: the solution stands, the fields are re-fetched.
-      session.clearAllFields();
-      clearEnvelopeCache();
-      if (get().hasResult) {
-        await pushScalarField(set, get);
-        await refreshMinSf(set, get);
-      }
-    })();
-  },
-
-  setMaterialStress(on) {
-    set({ materialStress: on });
-    if (!get().model) return;
-    void (async () => {
-      await engine.setMaterialStress(on);
-      // Pure post-processing: re-fetch the active field under the new modulus.
-      // (SF is unaffected — the same factor cancels — but refresh it anyway so
-      // the dock stays consistent if the user toggles mid-session.)
-      session.clearAllFields();
-      clearEnvelopeCache(); // reduced fields were sampled at the old setting
-      if (get().hasResult) {
-        await pushScalarField(set, get);
-        await refreshMinSf(set, get);
-      }
-    })();
-  },
-
   onSectionPlaneMoved(normal, constant) {
     lastSectionPlane = { normal, constant };
     if (get().viewMode !== "mesh" || !get().sectionOn) return;
@@ -8345,8 +8315,10 @@ export const useStore = create<AppState>((set, get) => ({
         // default OFF on load rather than silently changing their results.
         anisotropicInfill: st.anisotropicInfill ?? false,
         smoothStress: st.smoothStress,
-        materialStress: st.materialStress,
-        surfaceRecovery: st.surfaceRecovery ?? false,
+        // No longer switchable (2026-10-06): a project saved with either
+        // display switch flipped opens with the fixed display.
+        materialStress: true,
+        surfaceRecovery: false,
         analyzeMode: projIso ? "solid" : st.analyzeMode,
         // Pre-temperature-ladder projects lack the temps (and older files may
         // carry a now-removed `buildMaterial` preset id — silently ignored;
@@ -8409,8 +8381,8 @@ export const useStore = create<AppState>((set, get) => ({
       await engine.setSmoothStress(st.smoothStress);
       // Session display setting, not part of the project manifest.
       await engine.setLayerShear(get().layerShear);
-      await engine.setMaterialStress(st.materialStress);
-      await engine.setSurfaceRecovery(st.surfaceRecovery ?? false);
+      await engine.setMaterialStress(true);
+      await engine.setSurfaceRecovery(false);
       // Replay the saved orientation (clears the engine grid + opt; restore
       // rebuilds them), then push the loads/supports.
       if (Array.isArray(mf.transform) && mf.transform.length === 12) {
