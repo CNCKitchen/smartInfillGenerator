@@ -742,6 +742,28 @@ pub struct Model {
     /// 8–9), handed over by the front end after meshStep refined the faces the
     /// box touches. Consumed by `local_refine`; dropped with the geometry.
     refine_pending_surface: Option<BoxSurfaceMesh>,
+    /// DESIGN §28.6 thin-gap scan of the working mesh against the analysis
+    /// grid: where the grid has fewer than three cells across a gap. Built on
+    /// first use (the result notice, a refine card) and dropped with the grid.
+    /// Display-only: nothing that solves reads it.
+    gap_scan: Option<filasim_core::thingap::GapScan>,
+}
+
+/// The §28.6 card / notice block for one summary.
+fn gap_summary_json(s: &filasim_core::thingap::GapSummary, h: f64) -> serde_json::Value {
+    serde_json::json!({
+        "flagged": s.flagged(h),
+        "h": h,
+        "widthMm": s.narrowest.map(|n| n.0),
+        "at": s.narrowest.map(|n| serde_json::json!({ "x": n.1[0], "y": n.1[1], "z": n.1[2] })),
+        "cellsAcross": s.cells_across(h),
+        "resolvingH": s.resolving_h(),
+        "bridged": s.mostly_bridged(),
+        "inBodyArea": s.in_body_area,
+        "inBodyBridgedArea": s.in_body_bridged_area,
+        "betweenArea": s.between_area,
+        "betweenBridgedArea": s.between_bridged_area,
+    })
 }
 
 /// A whole, watertight tessellation of the part with a dense CAD face id per
@@ -1159,6 +1181,7 @@ impl Model {
             sweep: None,
             refine: None,
             refine_pending_surface: None,
+            gap_scan: None,
             build_grid: None,
             build_eps: None,
             build_eigen: [0.0; 3],
@@ -1659,7 +1682,43 @@ impl Model {
         }
         let (padded, levels) = pad_for_levels(&grid, self.settings.max_levels);
         self.grid = Some((padded, levels));
+        self.gap_scan = None; // §28.6: scanned against the grid it was made for
         Ok(())
+    }
+
+    /// DESIGN §28.6: build the thin-gap scan for the current grid if needed.
+    fn ensure_gap_scan(&mut self) -> Result<(), JsValue> {
+        if self.gap_scan.is_some() {
+            return Ok(());
+        }
+        let (grid, _) = self.grid.as_ref().ok_or_else(|| err("no grid"))?;
+        let bvh = filasim_core::bvh::WindingBvh::build(&self.mesh);
+        self.gap_scan = Some(filasim_core::thingap::scan(&self.mesh, &bvh, grid));
+        Ok(())
+    }
+
+    /// The §28.6 block of a refine card: the scan summed over the FIRST box.
+    fn gap_box_json(&self, lo: [f64; 3], hi: [f64; 3]) -> serde_json::Value {
+        match &self.gap_scan {
+            Some(scan) => gap_summary_json(&scan.summary_in(lo, hi), scan.h),
+            None => serde_json::Value::Null,
+        }
+    }
+
+    /// DESIGN §28.6 dec. 19: the thin-gap summary over the whole part for the
+    /// result notice — in-body gaps the analysis grid has fewer than three
+    /// cells across (flagged), and gaps between bodies (information: what the
+    /// grid bonds, what it leaves open). Needs a grid (any solve builds one).
+    /// `ms` is the scan's own time (0 when it was cached).
+    pub fn gap_report(&mut self) -> Result<String, JsValue> {
+        let t0 = js_sys::Date::now();
+        self.ensure_gap_scan()?;
+        let ms = js_sys::Date::now() - t0;
+        let scan = self.gap_scan.as_ref().ok_or_else(|| err("no gap scan"))?;
+        let mut j = gap_summary_json(&scan.summary(), scan.h);
+        j["ms"] = serde_json::json!(ms);
+        j["sites"] = serde_json::json!(scan.sites.len());
+        Ok(j.to_string())
     }
 
     /// The analysis cell size `h` (mm) for the current resolution setting.
@@ -4069,6 +4128,11 @@ impl Model {
     pub fn local_refine(&mut self, opts_json: &str) -> Result<String, JsValue> {
         use filasim_core::submodel as sm;
         let o: RefineOpts = serde_json::from_str(opts_json).map_err(err)?;
+        // §28.6: every refine card says whether the grid resolves the gaps in
+        // its box (cached per grid after the first call).
+        if self.solution.is_some() {
+            self.ensure_gap_scan()?;
+        }
         let sol = self
             .solution
             .as_ref()
@@ -4432,6 +4496,7 @@ impl Model {
                 "levels": levels,
                 "fields": deep_fields,
             },
+            "gap": self.gap_box_json(res.first.plan.lo, res.first.plan.hi),
         })
         .to_string();
         // Keep the deepest box for the overlay and the hull.
@@ -4633,6 +4698,7 @@ impl Model {
             })),
             "surfaceRecovery": self.surface_recovery,
             "faceDisagreeLimit": sm::FACE_DISAGREE,
+            "gap": self.gap_box_json(plan.lo, plan.hi),
         })
         .to_string())
     }

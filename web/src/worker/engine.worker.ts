@@ -618,6 +618,9 @@ self.onmessage = async (ev: MessageEvent<EngineWorkerRequest>) => {
         reply(msg, copy, [copy.buffer]);
         return;
       }
+      case "gapReport":
+        reply(msg, JSON.parse(requireModel().gap_report()));
+        return;
       case "refineOverlay": {
         const m = requireModel();
         type F32 = Float32Array<ArrayBufferLike>;

@@ -24,7 +24,7 @@
 //! reference peak, as §10.6), the tier the default (refine 4, ±8), the gate the
 //! pre-registered 10 box cells per radius.
 
-use crate::axiref::{groove_ladder, AxiPart, GrooveRef, ShaftLoad, UNotch};
+use crate::axiref::{groove_ladder, AxiPart, GrooveRef, ShaftLoad, UNotch, VNotch};
 use crate::geom::{centroid, load_krsh, rotate_part, rotate_point, voxelize_aligned, Part};
 use crate::groovecase::GROOVE;
 use crate::hookcase::OFFSETS;
@@ -36,6 +36,7 @@ use filasim_core::attach::{assemble, BcKind, BcSpec};
 use filasim_core::deepprobe::{self, deep_probe, DeepRequest, PeakKind, GATE_CELLS};
 use filasim_core::submodel::{self, RefineRequest};
 use filasim_core::surfshell::ShellOpts;
+use filasim_core::thingap::{self, GapSummary};
 use filasim_core::{pad_for_levels, SolveSettings, VoxelGrid};
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -51,6 +52,12 @@ pub const UNOTCH: UNotch = UNotch { r: 8.0, rg: 0.4, depth: 2.0, zg: 25.0, len: 
 const UN_FIXED: u32 = 71;
 const UN_LOAD: u32 = 135;
 const UN_NOTCH: [u32; 3] = [102, 95, 114];
+/// DESIGN §28.7's held-out part: Ø20, depth 3, root r 0.5, flanks 10° off radial.
+pub const VNOTCH: VNotch = VNotch { r: 10.0, rg: 0.5, depth: 3.0, zg: 25.0, len: 50.0, alpha: 10.0 };
+/// `gen-unotch-step.mjs … 10` entity ids (the same numbering as the U-notch).
+const VN_FIXED: u32 = 71;
+const VN_LOAD: u32 = 135;
+const VN_NOTCH: [u32; 3] = [102, 95, 114];
 const GR_FIXED: u32 = 54;
 const GR_LOAD: u32 = 56;
 const GR_NOTCH: [u32; 1] = [55];
@@ -171,6 +178,13 @@ struct Outcome {
     on_feature: bool,
     retess_faces: usize,
     tris: usize,
+    /// §28.6 thin-gap scan of the working mesh against the global grid, over
+    /// the first box; flagged per dec. 18.
+    gap: GapSummary,
+    flagged: bool,
+    /// Cells across the narrowest flagged gap, and the scan's time.
+    gap_cells: f64,
+    scan_secs: f64,
 }
 
 fn run_probe(p: &Probe, rt: &mut Retess) -> Outcome {
@@ -238,6 +252,13 @@ fn run_probe(p: &Probe, rt: &mut Retess) -> Outcome {
         gate: Some(GATE_CELLS),
     };
     let res = deep_probe(&req).expect("deep probe");
+    // DESIGN §28.6: the production scan on what the app scans (the working
+    // mesh against the global grid), summed over the first box.
+    let ts = Instant::now();
+    let bvh = filasim_core::bvh::WindingBvh::build(&p.work.mesh);
+    let scan = thingap::scan(&p.work.mesh, &bvh, &pg);
+    let gap = scan.summary_in(res.first.plan.lo, res.first.plan.hi);
+    let scan_secs = ts.elapsed().as_secs_f64();
     let d = res.deepest();
     let feat_faces: Vec<u32> = {
         let mut v: Vec<u32> = p.feature.iter().map(|&i| p.work.face[i]).collect();
@@ -265,13 +286,17 @@ fn run_probe(p: &Probe, rt: &mut Retess) -> Outcome {
         on_feature,
         retess_faces,
         tris: mesh.tris.len(),
+        flagged: gap.flagged(pg.h),
+        gap_cells: gap.cells_across(pg.h).unwrap_or(f64::NAN),
+        gap,
+        scan_secs,
     }
 }
 
 /// Collected results for the verdict table.
 #[derive(Default)]
 struct Tally {
-    rows: Vec<(String, f64, bool, bool)>, // (group, err %, gate, on feature)
+    rows: Vec<(String, f64, bool, bool, bool)>, // (group, err %, gate, on feature, §28.6 flagged)
 }
 
 impl Tally {
@@ -279,30 +304,45 @@ impl Tally {
         let mut groups: Vec<String> = self.rows.iter().map(|r| r.0.clone()).collect();
         groups.sort();
         groups.dedup();
-        md.push_str("\n| group | runs | worst under | worst over | pass (−5 … +6) | gate fired | peak off the feature |\n|---|---|---|---|---|---|---|\n");
+        md.push_str("\n| group | runs | worst under | worst over | pass (−5 … +6) | gate fired | peak off the feature | flagged (§28.6) | unflagged outside −5 … +6 |\n|---|---|---|---|---|---|---|---|---|\n");
         let (mut all_n, mut all_fail) = (0usize, 0usize);
+        let (mut unf_n, mut unf_fail) = (0usize, 0usize);
+        let out = |e: f64| !(e >= -5.0 && e <= 6.0) || !e.is_finite();
         for g in &groups {
-            let r: Vec<&(String, f64, bool, bool)> = self.rows.iter().filter(|x| &x.0 == g).collect();
+            let r: Vec<&(String, f64, bool, bool, bool)> = self.rows.iter().filter(|x| &x.0 == g).collect();
             let lo = r.iter().map(|x| x.1).fold(f64::MAX, f64::min);
             let hi = r.iter().map(|x| x.1).fold(f64::MIN, f64::max);
-            let fail = r.iter().filter(|x| !(x.1 >= -5.0 && x.1 <= 6.0) || !x.1.is_finite()).count();
+            let fail = r.iter().filter(|x| out(x.1)).count();
+            let unf: Vec<&&(String, f64, bool, bool, bool)> = r.iter().filter(|x| !x.4).collect();
+            let unf_out = unf.iter().filter(|x| out(x.1)).count();
             all_n += r.len();
             all_fail += fail;
+            unf_n += unf.len();
+            unf_fail += unf_out;
             md.push_str(&format!(
-                "| {g} | {} | {lo:+.1} | {hi:+.1} | {} | {} | {} |\n",
+                "| {g} | {} | {lo:+.1} | {hi:+.1} | {} | {} | {} | {} | {} |\n",
                 r.len(),
                 if fail == 0 { "**pass**".to_string() } else { format!("**FAIL** ({fail})") },
                 r.iter().filter(|x| x.2).count(),
-                r.iter().filter(|x| !x.3).count()
+                r.iter().filter(|x| !x.3).count(),
+                r.len() - unf.len(),
+                if unf_out == 0 { format!("0 of {}", unf.len()) } else { format!("**{unf_out} of {}**", unf.len()) }
             ));
         }
-        md.push_str(&format!("\n**All: {all_n} runs, {all_fail} outside −5 … +6 %.**\n"));
+        md.push_str(&format!("\n**All: {all_n} runs, {all_fail} outside −5 … +6 %. Unflagged (§28.6): {unf_n} runs, {unf_fail} outside −5 … +6 %.**\n"));
     }
 }
 
 fn row_md(md: &mut String, label: &str, o: &Outcome, err: f64) {
+    let flag = if o.flagged {
+        format!("**flagged**: {:.1} cells across, {:.1} mm² in body{}", o.gap_cells, o.gap.in_body_area, if o.gap.mostly_bridged() { ", bridged" } else { ", open" })
+    } else if o.gap.in_body_area > 0.0 || o.gap.between_area > 0.0 {
+        format!("— ({:.2} mm² in body, {:.1} between)", o.gap.in_body_area, o.gap.between_area)
+    } else {
+        "—".into()
+    };
     md.push_str(&format!(
-        "| {label} | {err:+.1} | {} | {} | {} | {} | {:.2} M | {:.1} | {}{} |\n",
+        "| {label} | {err:+.1} | {flag} | {} | {} | {} | {} | {:.2} M | {:.1} | {}{} |\n",
         if o.gate { "fired" } else { "—" },
         o.rho.iter().map(|r| if r.is_finite() { format!("{r:.1}") } else { "∞".into() }).collect::<Vec<_>>().join(" → "),
         if o.surface == "retessellated" { format!("re-tess ({} faces, {} k tris)", o.retess_faces, o.tris / 1000) } else { "imported".into() },
@@ -314,7 +354,7 @@ fn row_md(md: &mut String, label: &str, o: &Outcome, err: f64) {
     ));
 }
 
-const HEAD: &str = "| run | error % | gate | ρ (box cells, first → nested) | surface | peak on feature | cells | s | levels |\n|---|---|---|---|---|---|---|---|---|\n";
+const HEAD: &str = "| run | error % | thin-gap flag (§28.6) | gate | ρ (box cells, first → nested) | surface | peak on feature | cells | s | levels |\n|---|---|---|---|---|---|---|---|---|---|\n";
 
 /// The 15 placements of the groove / U-notch / hook studies.
 fn placements(part: &Part, h: f64, rots: &[(&'static str, &'static str, [f64; 3], f64)]) -> Vec<(String, Part, Option<[f64; 3]>, [f64; 3], f64)> {
@@ -408,8 +448,12 @@ fn notched<G: AxiPart>(rows: &mut Rows, md: &mut String, n: &Notched<G>, hs: &[f
                 let tag = format!("s28.{}.{lk}.h{h}.{key}", n.tag);
                 rows.i(&format!("{tag}.pct"), err);
                 rows.i(&format!("{tag}.rho0"), o.rho[0]);
-                tally.rows.push((format!("{} {lk} h{h}", n.tag), err, o.gate, o.on_feature));
-                println!("  s28 {} {lk} h={h} {key}: {err:+.1} % (gate {}, rho {:?}, {}, {:.1} s)", n.tag, o.gate, o.rho, o.surface, o.secs);
+                rows.i(&format!("{tag}.flag"), if o.flagged { 1.0 } else { 0.0 });
+                tally.rows.push((format!("{} {lk} h{h}", n.tag), err, o.gate, o.on_feature, o.flagged));
+                println!(
+                    "  s28 {} {lk} h={h} {key}: {err:+.1} % (flag {} {:.2} cells, gate {}, rho {:?}, {}, {:.1} s, scan {:.2} s)",
+                    n.tag, o.flagged, o.gap_cells, o.gate, o.rho, o.surface, o.secs, o.scan_secs
+                );
             }
         }
     }
@@ -439,8 +483,8 @@ fn hook(rows: &mut Rows, md: &mut String, hs: &[f64], keys: &[String], rt: &mut 
             let err = pct(o.value, rf);
             row_md(md, &key, &o, err);
             rows.i(&format!("s28.hook.h{h}.{key}.pct"), err);
-            tally.rows.push((format!("hook h{h}"), err, o.gate, o.on_feature));
-            println!("  s28 hook h={h} {key}: {err:+.1} % (gate {}, rho {:?}, {}, {:.1} s)", o.gate, o.rho, o.surface, o.secs);
+            tally.rows.push((format!("hook h{h}"), err, o.gate, o.on_feature, o.flagged));
+            println!("  s28 hook h={h} {key}: {err:+.1} % (flag {}, gate {}, rho {:?}, {}, {:.1} s, scan {:.2} s)", o.flagged, o.gate, o.rho, o.surface, o.secs, o.scan_secs);
         }
     }
 }
@@ -487,8 +531,8 @@ fn t12(rows: &mut Rows, md: &mut String, hs: &[f64], rt: &mut Retess, tally: &mu
                     let err = pct(o.value, smax);
                     row_md(md, &key, &o, err);
                     rows.i(&format!("s28.T12.{}.{lc}.h{h}.{key}.pct", sec.id), err);
-                    tally.rows.push((format!("T12 {} {lc} h{h}", sec.id), err, o.gate, o.on_feature));
-                    println!("  s28 T12 {} {lc} h={h} {key}: {err:+.1} % (gate {}, {:.1} s)", sec.id, o.gate, o.secs);
+                    tally.rows.push((format!("T12 {} {lc} h{h}", sec.id), err, o.gate, o.on_feature, o.flagged));
+                    println!("  s28 T12 {} {lc} h={h} {key}: {err:+.1} % (flag {}, gate {}, {:.1} s, scan {:.2} s)", sec.id, o.flagged, o.gate, o.secs, o.scan_secs);
                 }
             }
         }
@@ -531,8 +575,8 @@ fn shafts(rows: &mut Rows, md: &mut String, rt: &mut Retess, tally: &mut Tally) 
                 let err = pct(o.value, rf.s1);
                 row_md(md, &format!("{id} {lc} hc {hc}"), &o, err);
                 rows.i(&format!("s28.shaft.{id}.{lc}.hc{hc}.pct"), err);
-                tally.rows.push((format!("shafts {id}"), err, o.gate, o.on_feature));
-                println!("  s28 shaft {id} {lc} hc={hc}: {err:+.1} % (gate {}, rho {:?}, {}, {:.1} s)", o.gate, o.rho, o.surface, o.secs);
+                tally.rows.push((format!("shafts {id}"), err, o.gate, o.on_feature, o.flagged));
+                println!("  s28 shaft {id} {lc} hc={hc}: {err:+.1} % (flag {}, gate {}, rho {:?}, {}, {:.1} s, scan {:.2} s)", o.flagged, o.gate, o.rho, o.surface, o.secs, o.scan_secs);
             }
         }
     }
@@ -558,6 +602,12 @@ pub fn run(rows: &mut Rows, md: &mut String, fams: &[String], hs: &[f64], keys: 
             "unotch" => {
                 if let Some(sp) = load_step_part("unotch", "target/stressbench-geom/unotch.step") {
                     let n = Notched { tag: "unotch", geom: &UNOTCH, sp, fixed: UN_FIXED, load: UN_LOAD, notch: &UN_NOTCH, r: UNOTCH.r };
+                    notched(rows, md, &n, hs, keys, &mut rt, &mut tally, levels);
+                }
+            }
+            "vnotch" => {
+                if let Some(sp) = load_step_part("vnotch", "target/stressbench-geom/vnotch.step") {
+                    let n = Notched { tag: "vnotch", geom: &VNOTCH, sp, fixed: VN_FIXED, load: VN_LOAD, notch: &VN_NOTCH, r: VNOTCH.r };
                     notched(rows, md, &n, hs, keys, &mut rt, &mut tally, levels);
                 }
             }
@@ -742,4 +792,104 @@ pub fn bridged_faces(global: &VoxelGrid, sub: &VoxelGrid, plan: &submodel::BoxPl
         }
     }
     count
+}
+
+/// `stressbench vnotchref`: DESIGN §28.7's reference work, in order.
+/// 1. The tilted mesher at 0° against the U-notch mesher (must agree to the
+///    printed digit before the V-notch reference counts).
+/// 2. The V-notch STEP as the app imports it: closed, outward, and its volume
+///    against the exact solid of revolution of the profile.
+/// 3. The V-notch reference ladder.
+pub fn vnotch_reference(md: &mut String, levels: u32) {
+    let lcs = |r: f64| [("LC1", ShaftLoad::Shear(100.0)), ("LC2", ShaftLoad::Axial(100.0 * PI * r * r)), ("LC3", ShaftLoad::Torque(5000.0))];
+    let un = UNOTCH;
+    let v0 = VNotch { r: un.r, rg: un.rg, depth: un.depth, zg: un.zg, len: un.len, alpha: 0.0 };
+    md.push_str(&format!("\n### Tilted mesher at 0° vs the U-notch mesher (levels 0…{levels})\n\n| LC | U-notch vM | tilted 0° vM | U-notch σ₁ | tilted 0° σ₁ | same to the printed digit |\n|---|---|---|---|---|---|\n"));
+    for (k, load) in lcs(un.r) {
+        let a = groove_ladder(&UNOTCH, load, E_STEEL, NU, levels, &[[0.0, 45.0], [4.0, 45.0]]);
+        let b = groove_ladder(&v0, load, E_STEEL, NU, levels, &[[0.0, 45.0], [4.0, 45.0]]);
+        let same = format!("{:.3}", a.vm.best()) == format!("{:.3}", b.vm.best()) && format!("{:.3}", a.s1.best()) == format!("{:.3}", b.s1.best());
+        md.push_str(&format!("| {k} | {:.3} | {:.3} | {:.3} | {:.3} | {} |\n", a.vm.best(), b.vm.best(), a.s1.best(), b.s1.best(), if same { "yes" } else { "**NO**" }));
+        println!("  0° check {k}: U {:.4} / tilted {:.4} (vM), same {same}", a.vm.best(), b.vm.best());
+    }
+    if let Some(sp) = load_step_part("vnotch", "target/stressbench-geom/vnotch.step") {
+        let prof = VNOTCH.profile();
+        let exact: f64 = prof.pts.windows(2).map(|w| PI * (w[1][0] - w[0][0]) * (w[0][1].powi(2) + w[0][1] * w[1][1] + w[1][1].powi(2)) / 3.0).sum();
+        let vol = crate::geom::signed_volume(&sp.part.mesh);
+        md.push_str(&format!(
+            "\nV-notch STEP through meshStep: {} triangles, {} faces, signed volume {vol:.2} mm³ against the exact {exact:.2} ({:+.3} %).\n",
+            sp.part.mesh.tris.len(),
+            sp.ents.len(),
+            100.0 * (vol / exact - 1.0)
+        ));
+        println!("  vnotch STEP volume {vol:.2} vs exact {exact:.2}");
+    }
+    md.push_str(&format!("\n### V-notch reference (axisymmetric Q9 ladder)\n\n| LC | level | elements | von Mises | σ₁ |\n|---|---|---|---|---|\n"));
+    for (k, load) in lcs(VNOTCH.r) {
+        let r = groove_ladder(&VNOTCH, load, E_STEEL, NU, levels, &[[0.0, 45.0], [4.0, 45.0]]);
+        for g in &r.rungs {
+            md.push_str(&format!("| {k} | {} | {} | {:.4} | {:.4} |\n", g.level, g.elems, g.seqv, g.s1));
+        }
+        md.push_str(&format!("| {k} | **Richardson** | | **{:.4}** (GCI {:.3} %) | **{:.4}** (GCI {:.3} %) |\n", r.vm.best(), 100.0 * r.vm.uncertainty(), r.s1.best(), 100.0 * r.s1.uncertainty()));
+        println!("  vnotch ref {k}: vm {:.4} (GCI {:.3} %), s1 {:.4}", r.vm.best(), 100.0 * r.vm.uncertainty(), r.s1.best());
+    }
+}
+
+/// `stressbench s28bodies`: §28.7 pass rule 2. A Ø6 pin through the Ø6.4
+/// bore of a Ø20 × 20 sleeve (two bodies, 0.2 mm radial clearance) at h 0.5:
+/// the clearance must come out as a gap BETWEEN bodies, none in a body.
+pub fn bodies_check(md: &mut String) -> bool {
+    let nt = 256;
+    let ring = |x: f64, r: f64, i: usize| -> [f32; 3] {
+        let a = 2.0 * PI * (i % nt) as f64 / nt as f64;
+        [x as f32, (r * a.cos()) as f32, (r * a.sin()) as f32]
+    };
+    let mut tris: Vec<[f32; 9]> = Vec::new();
+    let mut quad = |a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]| {
+        tris.push([a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]]);
+        tris.push([a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2]]);
+    };
+    // Sleeve x ∈ [0, 20]: outer r 10 (normal out), bore r 3.2 (normal in), annular ends.
+    let (ro, ri) = (10.0, 3.2);
+    for i in 0..nt {
+        let j = i + 1;
+        for k in 0..20 {
+            let (x0, x1) = (k as f64, (k + 1) as f64);
+            quad(ring(x0, ro, i), ring(x0, ro, j), ring(x1, ro, j), ring(x1, ro, i));
+            quad(ring(x0, ri, i), ring(x1, ri, i), ring(x1, ri, j), ring(x0, ri, j));
+        }
+        quad(ring(0.0, ri, i), ring(0.0, ri, j), ring(0.0, ro, j), ring(0.0, ro, i));
+        quad(ring(20.0, ri, i), ring(20.0, ro, i), ring(20.0, ro, j), ring(20.0, ri, j));
+    }
+    let sleeve = filasim_core::TriMesh::from_triangles(tris);
+    // Pin x ∈ [−5, 25], r 3.
+    let pin = crate::geom::revolve(&(0..=30).map(|k| (-5.0 + k as f64, 3.0)).collect::<Vec<_>>(), &[0u32; 30], (0, 0), nt);
+    let mut all = sleeve.tris.clone();
+    all.extend(pin.mesh.tris.iter().copied());
+    let mesh = filasim_core::TriMesh::from_triangles(all);
+    let h = 0.5;
+    let grid = VoxelGrid::voxelize(&mesh, h);
+    let t0 = Instant::now();
+    let bvh = filasim_core::bvh::WindingBvh::build(&mesh);
+    let scan = thingap::scan(&mesh, &bvh, &grid);
+    let s = scan.summary();
+    let secs = t0.elapsed().as_secs_f64();
+    let shells = {
+        let mut v = thingap::shell_of_tri(&mesh);
+        v.sort_unstable();
+        v.dedup();
+        v.len()
+    };
+    let pass = s.in_body_area == 0.0 && s.between_area > 0.0;
+    md.push_str(&format!(
+        "\n### §28.7 rule 2: bodies (Ø6 pin in a Ø6.4 bore, h {h})\n\n{shells} shells, {} triangles, {} sites in {secs:.2} s. In-body narrow-gap area **{:.3} mm²**; between bodies **{:.1} mm²** ({:.1} bridged). Expected: bore wall + pin surface inside the sleeve = 2π·(3.2 + 3)·20 ≈ 779 mm². **{}**\n",
+        mesh.tris.len(),
+        scan.sites.len(),
+        s.in_body_area,
+        s.between_area,
+        s.between_bridged_area,
+        if pass { "pass" } else { "FAIL" }
+    ));
+    println!("  bodies: shells {shells}, in-body {:.3} mm², between {:.1} mm² ({:.1} bridged), {secs:.2} s → {}", s.in_body_area, s.between_area, s.between_bridged_area, if pass { "pass" } else { "FAIL" });
+    pass
 }

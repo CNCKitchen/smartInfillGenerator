@@ -41,6 +41,7 @@ pub mod stress;
 pub mod submodel;
 pub mod surfrecover;
 pub mod surfshell;
+pub mod thingap;
 pub mod threemf;
 pub mod ti;
 pub mod voxel;

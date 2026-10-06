@@ -15,6 +15,8 @@ thread_local! {
     /// millions of calls — and each previously allocated a fresh 64-slot Vec.
     /// One buffer per rayon worker (or the single wasm thread) removes that.
     static WN_STACK: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    /// The same for `first_hit` (one call per thin-gap scan ray).
+    static RAY_STACK: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
 
 const LEAF_SIZE: usize = 8;
@@ -108,6 +110,51 @@ impl WindingBvh {
         let (first, second) = if dl <= dr { (node.left, node.right) } else { (node.right, node.left) };
         self.closest_recurse(first, q, best);
         self.closest_recurse(second, q, best);
+    }
+
+    /// First triangle crossed by the segment `o + t·d`, `t ∈ (t_min, t_max)`,
+    /// other than ORIGINAL triangle `skip`: (original index, t). Two-sided
+    /// Möller–Trumbore (1997); nodes pruned by their bounding spheres against
+    /// the segment shortened to the best hit so far. `t` is in units of |d|.
+    /// The thin-gap scan's ray (DESIGN §28.6).
+    pub fn first_hit(&self, o: [f64; 3], d: [f64; 3], t_min: f64, t_max: f64, skip: u32) -> Option<(u32, f64)> {
+        let dd = dot3(d, d);
+        if dd <= 0.0 {
+            return None;
+        }
+        RAY_STACK.with(|cell| {
+        let mut stack = cell.borrow_mut();
+        stack.clear();
+        stack.push(0);
+        let mut best: Option<(u32, f64)> = None;
+        let mut t_hi = t_max;
+        while let Some(idx) = stack.pop() {
+            let node = &self.nodes[idx as usize];
+            // Closest point of the live segment to the node's sphere centre.
+            let s = (dot3(sub3(node.centroid, o), d) / dd).clamp(t_min, t_hi);
+            let p = [o[0] + s * d[0], o[1] + s * d[1], o[2] + s * d[2]];
+            if dist2(&p, &node.centroid) > node.radius * node.radius {
+                continue;
+            }
+            if node.count == 0 {
+                stack.push(node.left);
+                stack.push(node.right);
+                continue;
+            }
+            for ti in node.start..node.start + node.count {
+                if self.orig[ti as usize] == skip {
+                    continue;
+                }
+                if let Some(t) = ray_tri(&self.tris[ti as usize], o, d) {
+                    if t > t_min && t < t_hi {
+                        t_hi = t;
+                        best = Some((self.orig[ti as usize], t));
+                    }
+                }
+            }
+        }
+        best
+        })
     }
 
     /// Aggregate dipole data bottom-up.
@@ -381,6 +428,35 @@ fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 fn len2(a: [f64; 3]) -> f64 {
     dot3(a, a)
+}
+
+/// Ray parameter where `o + t·d` crosses triangle `t` (either side), if it does.
+fn ray_tri(t: &[f64; 9], o: [f64; 3], d: [f64; 3]) -> Option<f64> {
+    let a = [t[0], t[1], t[2]];
+    let e1 = [t[3] - t[0], t[4] - t[1], t[5] - t[2]];
+    let e2 = [t[6] - t[0], t[7] - t[1], t[8] - t[2]];
+    let p = cross3(d, e2);
+    let det = dot3(e1, p);
+    let scale = (len2(e1) * len2(e2)).sqrt() * len2(d).sqrt();
+    if det.abs() <= 1e-12 * scale {
+        return None; // the ray runs parallel to the triangle
+    }
+    let inv = 1.0 / det;
+    let tv = sub3(o, a);
+    let u = dot3(tv, p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = cross3(tv, e1);
+    let v = dot3(d, q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    Some(dot3(e2, q) * inv)
+}
+
+fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 /// Squared distance from p to triangle t (Ericson, Real-Time Collision Detection §5.1.5).

@@ -245,6 +245,20 @@ fn main() {
             print!("{md}");
             write_out(&arg_value(&args, "--out").unwrap_or_else(|| "s28_unotch_diag.md".into()), &md);
         }
+        "vnotchref" => {
+            // DESIGN §28.7: the 0° mesher check, the STEP volume, the reference.
+            let levels: u32 = arg_value(&args, "--levels").and_then(|v| v.parse().ok()).unwrap_or(4);
+            let mut md = String::new();
+            s28::vnotch_reference(&mut md, levels);
+            print!("{md}");
+            write_out("s28_vnotch_ref.md", &md);
+        }
+        "s28bodies" => {
+            let mut md = String::new();
+            s28::bodies_check(&mut md);
+            print!("{md}");
+            write_out("s28_bodies.md", &md);
+        }
         "unotchref" => {
             let levels: u32 = arg_value(&args, "--levels").and_then(|v| v.parse().ok()).unwrap_or(4);
             let mut md = String::new();

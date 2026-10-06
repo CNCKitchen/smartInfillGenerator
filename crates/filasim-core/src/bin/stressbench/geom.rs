@@ -303,6 +303,29 @@ impl Profile {
         }
         Self { pts, s }
     }
+    /// [`Profile::unotch`] with each flank tilted `alpha` degrees off the
+    /// radial plane (the notch opens outward): the root arc runs between the
+    /// flanks' tangent points. DESIGN §28.7's held-out part.
+    pub fn vnotch(r: f64, rg: f64, depth: f64, xg: f64, len: f64, alpha: f64) -> Self {
+        let a = alpha.to_radians();
+        let rc = r - depth + rg;
+        let (rt, dt) = (rc - rg * a.sin(), rg * a.cos());
+        let mouth = dt + (r - rt) * a.tan();
+        let mut pts = vec![[0.0, r], [xg - mouth, r], [xg - dt, rt]];
+        for i in 1..400 {
+            let t = 1.5 * PI - a - (PI - 2.0 * a) * i as f64 / 400.0;
+            pts.push([xg + rg * t.sin(), rc + rg * t.cos()]);
+        }
+        pts.push([xg + dt, rt]);
+        pts.push([xg + mouth, r]);
+        pts.push([len, r]);
+        let mut s = vec![0.0];
+        for w in pts.windows(2) {
+            let d = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+            s.push(s.last().unwrap() + d);
+        }
+        Self { pts, s }
+    }
     /// Arc length of the closest profile point to (x, r).
     pub fn arclen(&self, x: f64, r: f64) -> f64 {
         let mut best = (f64::MAX, 0.0);

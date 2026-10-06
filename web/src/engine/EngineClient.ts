@@ -19,6 +19,7 @@ import type {
   RefineOverlay,
   RefinePlan,
   RefineRetessFace,
+  GapReport,
   RefineResult,
   RefineSurface,
   SectionVolume,
@@ -544,6 +545,11 @@ export class EngineClient {
   /** A copy of the loaded model's STEP bytes, or null for a mesh import. */
   stepSource(): Promise<Uint8Array | null> {
     return this.call({ op: "stepSource" });
+  }
+
+  /** DESIGN §28.6 — the thin-gap scan over the whole part (cached per grid). */
+  gapReport(): Promise<GapReport> {
+    return this.call({ op: "gapReport" });
   }
 
   /** The refined box drawn in place — the part surface clipped to the box, or

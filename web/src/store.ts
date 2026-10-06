@@ -14,6 +14,7 @@ import {
 import { EngineSession } from "./engine/EngineSession";
 import type {
   CriterionWorst,
+  GapReport,
   LoadedModelData,
   RefineMode,
   RefineOverlay,
@@ -1886,6 +1887,44 @@ function appendLog(set: SetState, msg: string) {
   set((s) => ({
     logLines: [...s.logLines.slice(-(MAX_LOG_LINES - 1)), { t: logTime(), msg }],
   }));
+}
+
+/** DESIGN §28.6 dec. 19: after a solve, say where the analysis grid has fewer
+ *  than three voxels across a gap INSIDE a body: the global model does not
+ *  resolve it, so stresses near it read low. Gaps BETWEEN bodies only go to
+ *  the log: that is how an assembly fuses into one part, which is wanted.
+ *  Display-only — a scan that fails never blocks a result. */
+async function reportThinGaps(set: SetState, get: () => AppState): Promise<void> {
+  let g: GapReport;
+  try {
+    g = await engine.gapReport();
+  } catch {
+    return;
+  }
+  if (g.flagged && g.widthMm !== null && g.at && g.resolvingH !== null) {
+    const at = `${g.at.x.toFixed(1)}, ${g.at.y.toFixed(1)}, ${g.at.z.toFixed(1)}`;
+    const msg =
+      `The voxel grid has fewer than 3 voxels across a gap in the part ` +
+      `(narrowest ${formatQ(g.widthMm, "length")} near ${at}, ` +
+      `${g.bridged ? "filled in by the voxel model" : "left open but not resolved"}). ` +
+      `Stresses near it read LOW. A voxel size of ${formatQ(g.resolvingH, "length")} or less resolves it.`;
+    if (!(get().notice ?? "").includes(msg)) set({ notice: [get().notice, msg].filter(Boolean).join(" ") });
+    appendLog(
+      set,
+      `  thin gap: ${g.inBodyArea.toFixed(1)} mm² of wall under 3 voxels across inside a body ` +
+        `(narrowest ${g.widthMm.toFixed(2)} mm = ${(g.cellsAcross ?? 0).toFixed(1)} voxels, ` +
+        `${Math.round((100 * g.inBodyBridgedArea) / Math.max(g.inBodyArea, 1e-12))} % bridged) — ` +
+        `voxel ≤ ${g.resolvingH.toFixed(2)} mm resolves it`
+    );
+  }
+  if (g.betweenArea > 0) {
+    appendLog(
+      set,
+      `  bodies: bonded across ${g.betweenBridgedArea.toFixed(0)} mm² of narrow gaps; ` +
+        `${(g.betweenArea - g.betweenBridgedArea).toFixed(0)} mm² of narrow gaps stay open at this voxel size`
+    );
+  }
+  if (g.ms > 0) appendLog(set, `  thin-gap scan: ${g.sites.toLocaleString()} sites in ${(g.ms / 1000).toFixed(2)} s`);
 }
 
 /** Run the meshStep import worker on STEP bytes, narrating progress through
@@ -7036,6 +7075,8 @@ export const useStore = create<AppState>((set, get) => ({
           // stash failed — the solve still shows, it just isn't switchable
         }
       }
+      // §28.6: gaps this grid cannot resolve (build sim runs on its own grid).
+      if (!buildsim) await reportThinGaps(set, get);
       set({ busy: null });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -7858,6 +7899,7 @@ export const useStore = create<AppState>((set, get) => ({
       });
       sceneEvents.onOptShape?.(null, null);
       sceneEvents.onVertexDensity?.(out.vertexDensity);
+      void reportThinGaps(set, get); // §28.6, on the optimizer's grid
       // The result set after this run is: any surviving as-printed result plus
       // optimized + (infill modes) the uniform/solid baselines. Anchor the
       // exaggeration on the stiffest of those so switching keeps it equal.

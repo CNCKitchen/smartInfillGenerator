@@ -10,14 +10,18 @@
 // edges; same surface placements and orientation flags for the faces the two
 // parts share). The file then goes through the browser's own meshStep path.
 //
-//   node scripts/stressbench/gen-unotch-step.mjs <out.step> D depth rg xg L
+//   node scripts/stressbench/gen-unotch-step.mjs <out.step> D depth rg xg L [alpha]
 //   (mm; axis +X, fixed end x = 0, loaded end x = L)
+//
+// With `alpha` (degrees, > 0) the flanks tilt that far off the radial plane
+// and become cones: DESIGN §28.7's V-notch. Without it (or 0) the output is
+// byte-identical to the U-notch file of §28.3.
 //
 // Face entity ids are fixed (printed on stdout): the bench binds BCs by them.
 
 import { writeFileSync } from "node:fs";
 
-const [OUT, D, DEPTH, RG, XG, L] = process.argv.slice(2);
+const [OUT, D, DEPTH, RG, XG, L, ALPHA] = process.argv.slice(2);
 if (!L) {
   console.error("usage: gen-unotch-step.mjs <out.step> D depth rg xg L");
   process.exit(1);
@@ -26,6 +30,14 @@ const m = (v) => Number(v) / 1000; // written in metres, like the Onshape file
 const R = m(D) / 2, rg = m(RG), dep = m(DEPTH), xg = m(XG), len = m(L);
 const rc = R - dep + rg; // root-arc centre radius
 if (!(dep > rg && rc - rg > 0 && xg - rg > 0 && xg + rg < len)) throw new Error("notch does not fit");
+const al = (Number(ALPHA ?? 0) * Math.PI) / 180;
+if (!(al >= 0 && al < Math.PI / 6)) throw new Error("flank angle out of range");
+// Flank tangent circles on the root torus (radius, axial offset from xg) and
+// the mouth's axial half-width; at alpha = 0 exactly rc, rg, rg.
+const rt = al === 0 ? rc : rc - rg * Math.sin(al);
+const dt = al === 0 ? rg : rg * Math.cos(al);
+const mouth = al === 0 ? rg : dt + (R - rt) * Math.tan(al);
+if (!(xg - mouth > 0 && xg + mouth < len)) throw new Error("notch mouth does not fit");
 
 const fmt = (v) => {
   if (v === 0) return "0.";
@@ -53,10 +65,10 @@ const circle = (x, r, axis) => {
   return ent(`EDGE_CURVE('',#${v},#${v},#${c},.T.)`);
 };
 const C0 = circle(0, R, 1); // end x = 0 / cylinder 1
-const C1 = circle(xg - rg, R, -1); // cylinder 1 / flank 1 (mouth)
-const C2 = circle(xg - rg, rc, -1); // flank 1 / torus
-const C3 = circle(xg + rg, rc, -1); // torus / flank 2
-const C4 = circle(xg + rg, R, -1); // flank 2 / cylinder 2 (mouth)
+const C1 = circle(xg - mouth, R, -1); // cylinder 1 / flank 1 (mouth)
+const C2 = circle(xg - dt, rt, -1); // flank 1 / torus
+const C3 = circle(xg + dt, rt, -1); // torus / flank 2
+const C4 = circle(xg + mouth, R, -1); // flank 2 / cylinder 2 (mouth)
 const C5 = circle(len, R, 1); // cylinder 2 / end x = L
 
 const bound = (edge, sense) => {
@@ -69,13 +81,21 @@ const face = (bounds, surf, sense) => ent(`ADVANCED_FACE('',(${bounds.map((b) =>
 const plane = (x) => ent(`PLANE('',#${place(x, 1)})`);
 const cyl = (r) => ent(`CYLINDRICAL_SURFACE('',#${place(len, -1)},${fmt(r)})`);
 const torus = ent(`TOROIDAL_SURFACE('',#${place(xg, -1)},${fmt(rc)},${fmt(rg)})`);
+// V-notch flank: a cone whose radius grows away from the notch (axis −x on
+// the left flank, +x on the right), half-angle 90° − alpha, natural normal
+// pointing into the notch — so both faces keep the surface sense (.T.).
+const cone = (x, axis) => ent(`CONICAL_SURFACE('',#${place(x, axis)},${fmt(rt)},${fmt(Math.PI / 2 - al)})`);
 
 const F = {};
 F.end0 = face([bound(C0, false)], plane(0), false); // outward −x
 F.cyl1 = face([bound(C0, true), bound(C1, true)], cyl(R), true);
-F.flank1 = face([bound(C1, false), bound(C2, true)], plane(xg - rg), true); // outward +x, annulus rc..R
+F.flank1 = al === 0
+  ? face([bound(C1, false), bound(C2, true)], plane(xg - rg), true) // outward +x, annulus rc..R
+  : face([bound(C1, false), bound(C2, true)], cone(xg - dt, -1), true);
 F.torus = face([bound(C3, true), bound(C2, false)], torus, false); // the root half of the tube
-F.flank2 = face([bound(C4, true), bound(C3, false)], plane(xg + rg), false); // outward −x
+F.flank2 = al === 0
+  ? face([bound(C4, true), bound(C3, false)], plane(xg + rg), false) // outward −x
+  : face([bound(C4, true), bound(C3, false)], cone(xg + dt, 1), true);
 F.cyl2 = face([bound(C5, false), bound(C4, false)], cyl(R), true);
 F.endL = face([bound(C5, true)], plane(len), true); // outward +x
 
@@ -104,8 +124,8 @@ ent(`SHAPE_DEFINITION_REPRESENTATION(#${pds},#${srep})`);
 
 const text = `ISO-10303-21;
 HEADER;
-FILE_DESCRIPTION(('stressbench U-notch shaft (scripts/stressbench/gen-unotch-step.mjs)'),'2;1');
-FILE_NAME('unotch','2026-10-05T00:00:00Z',(''),(''),'','stressbench','');
+FILE_DESCRIPTION(('stressbench ${al === 0 ? "U" : "V"}-notch shaft (scripts/stressbench/gen-unotch-step.mjs)'),'2;1');
+FILE_NAME('${al === 0 ? "unotch" : "vnotch"}','2026-10-05T00:00:00Z',(''),(''),'','stressbench','');
 FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 3 1 4 }'));
 ENDSEC;
 DATA;

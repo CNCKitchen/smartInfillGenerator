@@ -25,6 +25,7 @@ import type {
   RefineDeep,
   RefineDeepField,
   RefineField,
+  RefineGap,
   RefineMode,
   RefineShellField,
 } from "../engine/EngineProtocol";
@@ -110,14 +111,16 @@ const MODES: { id: RefineMode; label: string; title: string }[] = [
  *    cannot see is still invisible;
  *  - the value is an extreme over thousands of elements, so the robust
  *    percentile is shown beside it whenever the two differ materially. */
-function shellReading(f: RefineShellField, mode: RefineMode) {
+function shellReading(f: RefineShellField, mode: RefineMode, gapFlag: boolean) {
   const spread =
     Number.isFinite(f.robust) && Math.abs(f.value) > 1e-12
       ? Math.abs((f.value - f.robust) / f.value)
       : 0;
   return (
-    <div className="refinemain">
-      <div className="refinequant">{label(f.kind)} · on the part surface</div>
+    <div className={`refinemain${gapFlag ? " provisional" : ""}`}>
+      <div className="refinequant">
+        {label(f.kind)} · on the part surface{gapFlag && " · likely reads low"}
+      </div>
       <div className="refinevalue">
         {quantity(f.kind, f.value)}
         {spread > 0.05 && (
@@ -144,12 +147,30 @@ function shellReading(f: RefineShellField, mode: RefineMode) {
   );
 }
 
+/** DESIGN §28.6 dec. 18: the analysis grid has fewer than three cells across
+ *  a gap inside the part in this box. The global model then does not contain
+ *  the notch the box resolves (at most placements it fills the gap in), so the
+ *  box is driven by the wrong field and reads LOW, by up to half on the
+ *  measured notch — and no box diagnostic sees it. The card leads with that
+ *  and with the fix. */
+function gapWarning(g: RefineGap) {
+  return (
+    <div className="refinewarn">
+      <b>Likely reads low.</b> The voxel grid has {(g.cellsAcross ?? 0).toFixed(1)} voxels across a{" "}
+      {format(g.widthMm ?? 0, "length")} gap here
+      {g.bridged ? " and fills it in" : ""}, so the box is driven by a model that does not contain
+      this notch. Set the voxel size to <b>{format(g.resolvingH ?? 0, "length")} or less</b> and
+      solve again.
+    </div>
+  );
+}
+
 /** The headline for a §28 DEEP-PROBE reading: A1eq on the part surface in the
  *  deepest box, with what the card must not let a reader miss — how many box
  *  cells span the feature radius, whether a nested box ran, and, when the
  *  feature is still under-resolved, the interval and which end to quote. The
  *  box's own cell extreme sits underneath, labelled: it errs the other way. */
-function deepReading(d: RefineDeep, f: RefineDeepField, faceOk: boolean) {
+function deepReading(d: RefineDeep, f: RefineDeepField, faceOk: boolean, gapFlag: boolean) {
   const last = d.levels[d.levels.length - 1];
   const sf = f.kind === "sf";
   const rho =
@@ -168,8 +189,10 @@ function deepReading(d: RefineDeep, f: RefineDeepField, faceOk: boolean) {
             ? "the imported facets are already finer than the box cell"
             : "read on the imported facets — a deep box can over-read a faceted fillet";
   return (
-    <div className={`refinemain${faceOk ? "" : " provisional"}`}>
-      <div className="refinequant">{label(f.kind)} · on the part surface</div>
+    <div className={`refinemain${faceOk && !gapFlag ? "" : " provisional"}`}>
+      <div className="refinequant">
+        {label(f.kind)} · on the part surface{gapFlag && " · likely reads low"}
+      </div>
       <div className="refinevalue">
         {f.interval ? (
           <>
@@ -190,8 +213,8 @@ function deepReading(d: RefineDeep, f: RefineDeepField, faceOk: boolean) {
         </div>
       )}
       <div className="refinequote">
-        Surface recovery (A1eq) · {rho} · box h {last.h.toFixed(3)} mm ·{" "}
-        {d.levels.length === 2 ? "refined twice" : "refined once"}
+        Surface recovery (A1eq) · {gapFlag ? "not resolved: see above" : rho} · box h{" "}
+        {last.h.toFixed(3)} mm · {d.levels.length === 2 ? "refined twice" : "refined once"}
         {d.gateFired && d.levels.length === 1 && " — the finer box could not run"}
       </div>
       <div className="refinequote">{facetLine}</div>
@@ -291,6 +314,8 @@ export function RefineCard() {
   const shellField = shell?.fields.find((x) => x.kind === head) ?? null;
   const deep = res?.deep ?? null;
   const deepField = deep?.fields.find((x) => x.kind === head) ?? null;
+  // §28.6: a gap in this box the analysis grid does not resolve.
+  const gap = res?.gap?.flagged ? res.gap : null;
   // A surface reading voxelizes nothing, so the cell cap does not apply to it.
   const over = (r.plan?.overCap ?? false) && r.mode !== "surface";
   const left = Math.max(PAD, Math.min(r.card?.x ?? dockLeft(), window.innerWidth - W - PAD));
@@ -421,6 +446,9 @@ export function RefineCard() {
       {/* ---- the reading ---- */}
       {res && (f || shellField || deepField) && (
         <>
+          {/* §28.6 dec. 18: an unresolved gap leads — it is the one failure
+              the box's own diagnostics cannot see. */}
+          {gap && gapWarning(gap)}
           {/* §27 dec. 14: a box whose driven faces disagree with the global
               leads with the fix, and its number is greyed as provisional. */}
           {res.diag && !res.diag.faceOk && (
@@ -469,15 +497,18 @@ export function RefineCard() {
             </div>
           )}
           {deepField
-            ? deepReading(deep!, deepField, res.diag?.faceOk ?? true)
+            ? deepReading(deep!, deepField, res.diag?.faceOk ?? true, gap !== null)
             : shellField
-            ? shellReading(shellField, res.mode)
+            ? shellReading(shellField, res.mode, gap !== null)
             : (() => {
                 const banded = f!.bound != null && f!.quality && f!.quality !== "resolved";
-                const ok = res.diag?.faceOk ?? true;
+                const ok = (res.diag?.faceOk ?? true) && gap === null;
                 return (
                   <div className={`refinemain${ok ? "" : " provisional"}`}>
-                    <div className="refinequant">{label(f!.kind)}</div>
+                    <div className="refinequant">
+                      {label(f!.kind)}
+                      {gap && " · likely reads low"}
+                    </div>
                     <div className="refinevalue">
                       {value(f!)}
                       {banded && <span className="refinerange"> → {stress(f!.bound!)}</span>}

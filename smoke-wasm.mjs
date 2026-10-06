@@ -16,6 +16,11 @@ import init, {
 
 // --- build a binary STL box (matches filasim-core primitives::boxx layout) ---
 function boxStl(lo, hi) {
+  return stlBytes(boxTris(lo, hi));
+}
+
+/** The 12 outward triangles of an axis-aligned box. */
+function boxTris(lo, hi) {
   const v = (x, y, z) => [x ? hi[0] : lo[0], y ? hi[1] : lo[1], z ? hi[2] : lo[2]];
   const faces = [
     [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]], // -x
@@ -30,7 +35,7 @@ function boxStl(lo, hi) {
     const c = f.map(([x, y, z]) => v(x, y, z));
     tris.push([c[0], c[1], c[2]], [c[0], c[2], c[3]]);
   }
-  return stlBytes(tris);
+  return tris;
 }
 
 // --- closed solid cylinder about +Z from z=0 (side wall + two capping fans) ---
@@ -1770,6 +1775,8 @@ console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project
     assert(out.deep.gateFired === false && out.deep.nested === false && out.deep.levels.length === 1,
       "a flat face does not trip the resolution gate");
     assert(out.deep.resolved === true, "a flat face counts as resolved (no interval)");
+    assert(out.gap && out.gap.flagged === false && out.gap.inBodyArea === 0,
+      "a plain bar has no thin gap in the box (§28.6)");
     assert(out.deep.surface === "imported", "an STL box reads the imported facets");
     const ds1 = out.deep.fields.find((f) => f.kind === "s1");
     assert(ds1 && Number.isFinite(ds1.value) && ds1.interval === null, "A1eq sigma1 reported, no interval when resolved");
@@ -1850,8 +1857,65 @@ console.log("ok: pre-tessellated import (from_mesh + CAD patches + .step project
       `the drawn A1eq peak (${gmax.toFixed(2)}) is the reported one (${gvm.value.toFixed(2)})`);
     assert(Math.abs(gmax - gvm.value) <= 1e-3 * gvm.value, "drawn max equals the headline (same corners)");
     assert(g.refine_hull()[0].length > 0, "the deepest box's voxel hull is drawable");
+    // §28.6: a round-bottomed groove's walls never face each other — no gap.
+    const gg = JSON.parse(g.gap_report());
+    assert(gg.flagged === false && gr.gap && gr.gap.flagged === false,
+      `a round groove is not a thin gap (§28.6 dec. 14; ${gg.sites} sites)`);
     console.log(`  §28 groove: rho ${l0.rhoCells.toFixed(2)} -> ${l1.rhoCells.toFixed(2)} cells, vm ${l0.peak.value.toFixed(1)} -> ${gvm.value.toFixed(1)} MPa, ${((Date.now() - t0) / 1000).toFixed(1)} s`);
     g.free();
+  }
+
+  // ---- DESIGN §28.6: the thin-gap flag ----
+  //
+  // A 0.8 mm slot in one body is 1.6 voxels across at 0.5 mm: flagged, in the
+  // report and on the card; at 0.25 mm (3.2 voxels) it is not. A 0.4 mm gap
+  // between two bodies is information only (an assembly fuses there).
+  {
+    // 20.8 × 6 × 6 bar, slot x ∈ [10, 10.8] from z = 2 to the top, through y.
+    const slot = new Model(
+      stlBytes([...boxTris([0, 0, 0], [10, 6, 6]), ...boxTris([10, 0, 0], [10.8, 6, 2]), ...boxTris([10.8, 0, 0], [20.8, 6, 6])]),
+      "slotted bar"
+    );
+    assert(slot.body_count() === 1, "the slotted bar is one body");
+    const ssel = patchSelector(slot);
+    slot.set_material(200000, 0.3, 7.85, 500, 500);
+    slot.set_voxel_size(0.5);
+    slot.add_fixed(ssel(0, "min"));
+    slot.add_force(ssel(0, "max"), 1000, 0, 0);
+    assert(JSON.parse(slot.solve()).converged, "slotted bar solve converged");
+    const t0 = Date.now();
+    const rep = JSON.parse(slot.gap_report());
+    const ms = Date.now() - t0;
+    assert(rep.flagged === true, `a 0.8 mm slot at 0.5 mm voxels is flagged (${rep.inBodyArea.toFixed(1)} mm² in body)`);
+    assert(Math.abs(rep.widthMm - 0.8) < 0.02 && Math.abs(rep.cellsAcross - 1.6) < 0.05,
+      `the narrowest gap is the slot (${rep.widthMm.toFixed(3)} mm, ${rep.cellsAcross.toFixed(2)} voxels)`);
+    assert(Math.abs(rep.resolvingH - 0.8 / 3) < 0.01, `the fix is voxel ≤ width/3 (${rep.resolvingH.toFixed(3)} mm)`);
+    assert(Math.abs(rep.inBodyArea - 48) < 3, `both slot walls, 6 × 4 mm each (${rep.inBodyArea.toFixed(1)} mm²)`);
+    assert(rep.betweenArea === 0, "no gap between bodies in one body");
+    const card = JSON.parse(slot.local_refine(JSON.stringify({
+      x: 10.4, y: 3, z: 2, halfCells: 8, refine: 4, cellCap: 8_000_000, kind: "vm", printed: null,
+    })));
+    assert(card.gap && card.gap.flagged === true && card.deep,
+      "the deep-probe card in the slot carries the flag (§28.6 dec. 18)");
+    const far = JSON.parse(slot.local_refine(JSON.stringify({
+      x: 3, y: 3, z: 6, halfCells: 4, refine: 4, cellCap: 8_000_000, kind: "vm", printed: null, deep: false,
+    })));
+    assert(far.gap && far.gap.flagged === false, "a box away from the slot is not flagged");
+    slot.clear_refine();
+    slot.set_voxel_size(0.25);
+    assert(JSON.parse(slot.solve()).converged, "slotted bar solve at 0.25 converged");
+    const fine = JSON.parse(slot.gap_report());
+    assert(fine.flagged === false && fine.sites === 0, `at 0.25 mm (3.2 voxels) the slot is resolved (${fine.sites} sites)`);
+    console.log(`  §28.6 slot: ${rep.sites} sites, ${rep.inBodyArea.toFixed(1)} mm², ${rep.bridged ? "bridged" : "open"}, scan ${ms} ms`);
+    slot.free();
+
+    const two = new Model(stlBytes([...boxTris([0, 0, 0], [10, 6, 6]), ...boxTris([10.4, 0, 0], [20.4, 6, 6])]), "two bodies");
+    two.set_voxel_size(0.5);
+    two.voxel_info();
+    const tb = JSON.parse(two.gap_report());
+    assert(tb.flagged === false && tb.inBodyArea === 0 && Math.abs(tb.betweenArea - 72) < 4,
+      `a 0.4 mm gap between two bodies is information only (${tb.betweenArea.toFixed(1)} mm² between, ${tb.betweenBridgedArea.toFixed(1)} bonded)`);
+    two.free();
   }
 
   // ---- DESIGN Â§27.6: the SURFACE-SHELL read-back modes ----

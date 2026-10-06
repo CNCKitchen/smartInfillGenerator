@@ -223,6 +223,8 @@ export interface EngineRequests {
   /** A copy of the STEP bytes the engine holds for the loaded model (the
    *  source a re-tessellation runs on); null when the model is not a STEP. */
   stepSource: Empty;
+  /** DESIGN §28.6: the thin-gap scan over the whole part (needs a grid). */
+  gapReport: Empty;
   /** The refined box drawn in place: either its own voxel hull or the part
    *  surface clipped to the box, both carrying the refined field. */
   refineOverlay: { kind: string; surface: RefineSurface };
@@ -359,6 +361,7 @@ export interface EngineResponses {
   refineRetess: RefineRetessFace[];
   setRefineSurface: void;
   stepSource: Uint8Array | null;
+  gapReport: GapReport;
   refineOverlay: RefineOverlay;
   clearRefine: void;
 }
@@ -561,6 +564,36 @@ export interface RefineDeep {
   facets?: { faces: number; triangles: number; ms: number } | { skipped: string };
 }
 
+/** DESIGN §28.6: gaps the analysis grid has fewer than three cells across.
+ *  A gap INSIDE one body (a notch, slot, slit or small hole) is not resolved
+ *  by the global model, so stresses near it read low: that is the flag. A gap
+ *  BETWEEN bodies is how an assembly fuses into one part: information only. */
+export interface RefineGap {
+  /** In-body narrow-gap wall ≥ h² in this region. */
+  flagged: boolean;
+  /** The analysis cell size the scan was made for (mm). */
+  h: number;
+  /** The narrowest in-body gap carrying ≥ h² of wall (mm), and where. */
+  widthMm: number | null;
+  at: { x: number; y: number; z: number } | null;
+  cellsAcross: number | null;
+  /** A voxel size that resolves it (width / 3). */
+  resolvingH: number | null;
+  /** Most of that wall is bridged (joined through solid cells) in this grid. */
+  bridged: boolean;
+  inBodyArea: number;
+  inBodyBridgedArea: number;
+  betweenArea: number;
+  betweenBridgedArea: number;
+}
+
+/** `gapReport`: the scan over the whole part. */
+export interface GapReport extends RefineGap {
+  /** The scan's own time (0 when cached) and how many sites it found. */
+  ms: number;
+  sites: number;
+}
+
 /** `localRefine`: the card's whole payload. */
 export interface RefineResult {
   /** Which reading this is. */
@@ -605,6 +638,8 @@ export interface RefineResult {
   faceDisagreeLimit: number;
   /** §28: present when a Solid voxel box was read by A1eq. */
   deep?: RefineDeep | null;
+  /** §28.6: the thin-gap scan summed over the (first) box. */
+  gap?: RefineGap | null;
 }
 
 /** One support's reaction (`reactionForces`), in `setBcs` push order — `null`
