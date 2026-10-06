@@ -1654,3 +1654,19 @@ What it shows:
    cells it says "not resolved here", which is true of both.
 3. **The deep probe's claim with the flag:** within −5 … +6 % on every run the flag leaves
    unflagged. That covers 45 new held-out runs, plus the seen families' runs (§16.4).
+
+### 16.4 The flag on the seen families (`s28_flags_seen.md`, reported, not graded)
+
+`s28` was re-run on every seen family with the flag column: 300 runs in 3976 s. The probe readings are
+the same as §15 to the printed digit.
+
+| family | runs | flagged | unflagged outside −5 … +6 |
+|---|---|---|---|
+| shaft fillets, hook, T12, groove | 210 | **0**, so no false positive on any seen part | 0 |
+| U-notch, driver 0.25 (3.2 cells) | 45 | 0 | 0 |
+| U-notch, driver 0.5 (1.6 cells) | 45 | **45**: all 31 failures of §15 are among them | — |
+
+**Across both tests, 300 runs are unflagged: 210 seen, 45 U-notch at 0.25 and 45 V-notch at 0.3.
+None reads outside −5 … +6 %.** Every run that failed the band (31 on the U-notch, 2 on the
+V-notch) was flagged.
+

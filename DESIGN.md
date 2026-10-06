@@ -2640,6 +2640,9 @@ Run as pre-registered in §28.7 (`stressbench s28 --fam vnotch`; details in [doc
 * **Reported, not graded.** The flagged runs read −5.6 … +0.4 %, so 43 of 45 would have passed. On this 20° V every flagged site is open (not bridged), so the flag is conservative here. Scan cost: 0.02–0.03 s native per run; 67 ms in single-threaded wasm on the smoke bar.
 * **Implementation note, made before any held-out run.** Dec. 14's k² split was replaced by rows along the triangle's two short edges at ≤ h. The spacing is the same, without the quadratic count on sliver facets.
 * **Consequence (as pre-registered).** Dec. 7's band shows on unflagged deep-probe cards. It is restricted to readings made the way the validation made them: resolved, cut faces agreeing, and read on re-tessellated faces or facets already finer than the box.
-* **Seen families with the flag column:** pending; reported in results §16.4.
+* **Seen families with the flag column (results §16.4):**
+  * shafts, hook, T12 and groove: 0 of 210 runs flagged;
+  * U-notch: 45 of 45 flagged at driver 0.5, which includes all 31 of its failures; 0 of 45 at 0.25.
+  * Across both tests, 300 runs are unflagged and none reads outside −5 … +6 %.
 
 **stressbench log (2026-10-06).** §28.6 thin-gap flag built (display only) and validated: the held-out V-notch passes both rules; the result-legend switches "material stress" and "surface recovery" were removed at Stefan's request. `docs/stressbench-results.md` §16.
