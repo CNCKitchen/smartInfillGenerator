@@ -2571,3 +2571,60 @@ Options for Stefan, each needing its own pre-registered test on a new held-out p
 Code state: on branch `stressbench` only, nothing pushed. meshStep 0.1.2 (`faceOverrides`) is on meshStep's branch `face-overrides` and unpublished.
 
 **stressbench log (2026-10-06).** §28 built and validated; seen families pass and the held-out U-notch fails at driver 0.5 (driver bridges the notch gap). `docs/stressbench-results.md` §15. STOP for Stefan's decision.
+
+### 28.6 Thin-gap flag (Stefan's decision 2026-10-06; pre-registered before any run)
+
+**Why.** Stefan chose option (a) of §28.5, in this form: **flag the gap, don't fix the simulation.** Bridging sub-cell gaps is wanted: it is how an assembly of touching or nearly touching bodies analyzes as one part. So the voxel model stays as it is. A scan finds gaps the analysis grid cannot resolve, and the card and the result notice say so. The scan only changes what is displayed.
+
+| # | Topic | Decision |
+|---|-------|----------|
+| 14 | Gap scan | Geometry checked against the analysis grid's cell h. The working mesh is sampled at ≤ h spacing: each triangle is split into k² sub-triangles, k = ⌈longest edge / h⌉, with one sample at each centroid carrying its area. From each sample, a segment of length W = 3h is cast both ways along the triangle normal. The first hit on another triangle, at distance w, is a **gap site** when two conditions hold. (i) The generalized winding number at the segment's midpoint is < 0.5, i.e. the segment crosses empty space. (ii) The hit triangle faces the ray: \|n_hit · d\| ≥ 0.5, so the walls are within 60° of facing each other and grazing hits on rims and edges are dropped. Casting both ways and testing the winding number make the scan independent of facet orientation (STL files with flipped facets). A round-bottomed groove, a fillet and a notch opening wider than 60° give no sites, because their walls never face each other across less than W. A small hole does give sites (diameter < W). |
+| 15 | Width rule | **Narrow = fewer than 3 cells across** (w < W = 3h), **whether or not this particular grid bridges it.** Behind the 3: the U-notch, which is seen data and not validation, passes every run at 3.2 cells across its gap and fails 31 of 45 at 1.6. At 1.6 cells, the placements where the grid happened to leave the gap open still read down to −7.9 % (LC1). |
+| 16 | Bodies | A **shell** is a connected component of the welded working mesh (the union-find of `segment::body_count`). A site whose two walls belong to one shell is a **narrow gap in a body**: a notch, slot, slit or small hole. That is the case that misleads, and the only one that is flagged. A site whose walls belong to different shells is a **narrow gap between bodies**: the assembly case. It is information only. |
+| 17 | Bridged | A site is **bridged** when every analysis-grid cell along its open segment is solid; the segment is sampled every h/4. This is reported beside the flag and never decides it (dec. 15). |
+| 18 | Card | A refine result is **flagged** when in-body sites with midpoints inside the first box (`plan.lo … plan.hi`) carry at least h² of wall area. On a flagged card:<br>(i) the number stays, labelled "likely reads low";<br>(ii) the "resolved at X cells per radius" line is dropped, and dec. 7's band is never shown;<br>(iii) the card leads with "The analysis grid has N.N cells across a w mm gap here (and bridges it); the box is driven by a model that does not resolve it", followed by the fix: "voxel size ≤ w/3 mm resolves it", where w is the narrowest in-body gap in the box.<br>This applies to every refine result: Solid, Voxel and As-printed, with or without the deep probe. |
+| 19 | Result notice | After every solve, if in-body sites anywhere in the part carry ≥ h² of wall area, the result notice says: "The analysis grid has fewer than 3 voxels across a gap inside a body (narrowest w mm near x, y, z; bridged / open). Stresses near it read low; voxel size ≤ w/3 mm resolves it." Sites between bodies go to the log only: the area bonded across narrow gaps, and the narrow-gap area that stays open at this voxel size. |
+| 20 | Authority | Display only. No solve, voxelization, BC, optimizer or export path reads the scan. `regbench --check` stays at +0.000 %. |
+| 21 | Cost | One scan per (mesh, grid), cached. The time is measured in smoke-wasm and reported. |
+
+### 28.7 Flag validation (pre-registered 2026-10-06, before any run)
+
+**Held-out part: a V-notched shaft, new, never run before this entry.**
+
+* **Geometry:** Ø20 × 50 mm along x, with a V-notch at x = 25.
+  * Depth 3 mm (root Ø14), root radius 0.5 mm.
+  * The flanks open at 20°, each 10° off the radial plane; sharp mouth edges.
+  * The gap is 0.98 mm across between the root tangent points and 1.90 mm at the mouth.
+  * The flanks are cones and the root is a torus.
+* **Material, support and loads:** as the §28.3 U-notch. Steel, fixed at x = 0. On the x = 50 face:
+  * LC1: 100 N transverse;
+  * LC2: 100 MPa axial pull over πR²;
+  * LC3: 5000 N·mm torque.
+* **Reference:** the axisymmetric Q9 ladder on the U-notch block mesh with tilted flanks. Before the reference runs, the tilted mesher at 0° must reproduce the U-notch reference to the printed digit.
+* **STEP:** written by the U-notch script, extended with the flank angle, and imported through meshStep. At 0°, the script's output must stay byte-identical.
+* **Runs:** 15 placements × drivers **0.5 / 0.3** × 3 LCs = 90 runs. Each uses the deep probe at the default tier, clicked at the placement's painted max, with the flag computed by the production scan on that run's own global mesh, grid and first box.
+* **Expected flags, from geometry alone:** driver 0.5 flagged (the root gap is 2.0 cells across); driver 0.3 not flagged (3.3 cells).
+
+**Pass rule.**
+
+1. **Every unflagged held-out run within −5 … +6 %** of the reference (von Mises). If fewer than 30 held-out runs are unflagged, the test is **inconclusive** and is reported as such.
+2. **Bodies:** a Ø6 pin through the Ø6.4 bore of a Ø20 × 20 mm sleeve (two bodies, 0.2 mm radial clearance) at h 0.5. It must give zero in-body narrow-gap area and a non-empty set of between-body sites.
+
+**Reported, not pass/fail:**
+* the error spread of the flagged runs;
+* the flags on the seen families, from a re-run of `s28` with a flag column. Any flag on a seen family is a false positive. The U-notch is expected to be flagged on all 45 driver-0.5 runs and on none at 0.25;
+* the scan time.
+
+**If it passes,** dec. 7's band ("−5 … +6 % on the stressbench families") appears on unflagged deep-probe cards. **If it fails,** nothing is tuned against it; the result is reported here, and work stops for Stefan's decision.
+
+**Build order.**
+
+1. Core `thingap.rs`, plus a segment query on `WindingBvh`. Unit tests: slot, small hole, round groove, fillet, two bodies, flipped facets.
+2. Bench:
+   * the tilted mesher and its 0° check;
+   * the V-notch profile and STEP;
+   * the reference;
+   * the bodies check;
+   * the flag column in `s28`.
+3. Wasm, worker, store, card and notice; smoke-wasm.
+4. Validation per §28.7 → `docs/stressbench-results.md` §16, with the outcome written back here.
