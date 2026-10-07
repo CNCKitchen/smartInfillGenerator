@@ -2647,7 +2647,7 @@ Run as pre-registered in §28.7 (`stressbench s28 --fam vnotch`; details in [doc
 
 **stressbench log (2026-10-06).** §28.6 thin-gap flag built (display only) and validated: the held-out V-notch passes both rules; the result-legend switches "material stress" and "surface recovery" were removed at Stefan's request. `docs/stressbench-results.md` §16.
 
-## 29. Surface shell on STL imports — conditioned elements and a quality gate (plan 2026-10-07; pre-registered, nothing run)
+## 29. Surface shell on STL imports — conditioned elements and a quality gate (pre-registered and run 2026-10-07: no gate exists, see §29.5)
 
 **Why.** The §27.6 surface shell is the only reading that computes stress *on* the outer surface at print resolution: the viewport "Surface" chip (§27.6b) and the refine card's Surface/Both methods. Measured 2–3× closer than the painted cell field at h ≈ 0.5 (roundbar fillet −5 … −11 % against −19 … −36 %). It is gated to STEP imports (§27.6 dec. B) because the triangles ARE the element mesh, and an STL's quality is unknown. Most users bring STLs, so the reading is unavailable to them.
 
@@ -2810,8 +2810,36 @@ Committed before any stage-B run: **`17d2889`** (gate and §29.3). The amendment
 ### 29.4 Build order
 
 1. **Core:** `surfshell::condition(tris, h) -> (tris, parent)`, and `surfshell::mesh_quality(tris, h) -> MeshQuality` (Q1–Q5). Unit tests: a sliver is split to aspect ≤ 2.5; a planar patch keeps its area exactly; Q3/Q4 on a known polygonal cylinder; open and non-manifold counts on a cut mesh. No change to `shell_stress`. **Built 2026-10-07**, plus `mesh_quality_in` (a kept region, adjacency from the whole mesh) and dec. 9's `condition_sliced`. "Split to aspect ≤ 2.5" holds in `capped_edges`' own terms (edge ratio, or under the h/4 floor); `bisection_keeps_the_smallest_angle` pins what that leaves. Both conditioners tile 3 000 random facets (area, plane, winding). `regbench --check` +0.000 %.
-2. **Bench:** `stressbench s29` per §29.2. Reuse `readers.rs` "shell" / "shellS", `s28stl.rs` (face mapping, STL working mesh) and the §28 reference loaders. **Built 2026-10-07** (`stressbench/s29.rs`, `--stage A|B`, `--no-deep`). It was committed with dec. 9 and the implementation notes before any run. Readings go to `target/s29/readings_<stage>.tsv`.
-3. **Stage A** on the seen set. Fit the gate, write §29.3, commit.
-4. **Stage B** on the held-out set. Write `docs/stressbench-results.md` §17 and §29.5 here.
-5. **Stop for Stefan's decision.**
+2. **Bench:** `stressbench s29` per §29.2. Reuse `readers.rs` "shell" / "shellS", `s28stl.rs` (face mapping, STL working mesh) and the §28 reference loaders. **Built 2026-10-07** (`stressbench/s29.rs`, `--stage A|B`, `--no-deep`). It was committed with dec. 9 and the implementation notes before any run. Readings go to `target/s29/<out>.tsv`.
+3. **Stage A** on the seen set. Fit the gate, write §29.3, commit. **Done** (`17d2889`): the fit accepts nothing.
+4. **Stage B** on the held-out set. Write `docs/stressbench-results.md` §17 and §29.5 here. **Done** (§29.5).
+5. **Stop for Stefan's decision.** ← here.
 6. **Only if approved, app integration (M3):** the shell reads the conditioned mesh; the STEP-only predicate (`surfaceRefinable`, `surfaceResultBlockedReason` in `web/src/store.ts`) becomes the gate, evaluated in wasm per reading and with a reason string. Overlay mapping from conditioned elements to drawn triangles is decided then. Guards: `regbench --check` at +0.000 %, smoke-wasm gains the STL shell contract, and `node scripts/preflight.mjs` green after `npm run wasm`.
+
+### 29.5 Outcome (2026-10-07): no gate exists; P1 is vacuous. STOP.
+
+Run as pre-registered (`stressbench s29 --stage A` and `--stage B`). Details are in [docs/stressbench-results.md](docs/stressbench-results.md) §17.
+
+* **Stage A (seen, 330 graded readings per arm), within ±3.0 points of T0:**
+  * raw: 110;
+  * cond (dec. 3): 64;
+  * sliced (dec. 9): 55.
+
+  The pre-declared fit finds **no** thresholds on Q1–Q5 that accept a passing reading without a failing one: every pass has a failure at or below it on all five statistics. Frozen gate: accept nothing (§29.3).
+* **Stage B (held out: U-notch, V-notch and seven real exports, both h, three placements; 702 graded readings per arm):**
+  * **P1 is vacuous.** The gate accepts 0 of 702 readings, so the acceptance rate is 0 % on every variant and every real export.
+  * Without a gate, within ±3 of T0: raw 237, cond 131, sliced 136.
+  * cond reads far above T0 on the real exports: median +4.6 (`hook5 v3.stl`) … +65.5 points (the groove's fine export), up to +202.
+* **Why** (exploratory decomposition, after the fit and not used by it). T0's own elements were read on each STL solve's field.
+  * The **solve** share is small except on coarse facets: within ±3 on 145 of 220 seen pairs.
+  * The **element-mesh** share is not small: cond within ±3 on 60 of 220, sliced on 54.
+  * On one identical displacement field, well-shaped element meshes of the same surface read a concentration 5 … 65 points apart, in both directions. It is not a size offset (T0's elements are the smallest), and not something Q1–Q5 can see, because every one of these meshes is "good".
+  * T0 is one of those meshes, not a reference.
+  * A grid origin shared between the STL and STEP solves does not shrink the solve share either.
+* **Reported, not graded:**
+  * **The raw STL working mesh** is the arm closest to T0: 34 % within ±3 held out, against 19 % for each conditioner. Conditioning makes the STL reading worse.
+  * **The deep probe** on `hook5 v3.stl` reads the throat wall within about a point of STEP at every h and placement. The open hook-STL under-read does not reproduce with the bench's click rule; it needs Stefan's project file. On coarse STL facets the probe scatters −33 … +46 % (§28 dec. 10's facet note, measured).
+
+**Consequence (as pre-registered):** the feature is useless whatever P1 says, and that is Stefan's call. Step 6 is not started; `web/` and `filasim-wasm` are untouched. The core additions (`condition`, `condition_sliced`, `mesh_quality_in`) are additive and unused outside the bench.
+
+**stressbench log (2026-10-07).** §29 run as pre-registered, with the sliced arm added before any run at Stefan's decision. No Q1–Q5 gate separates good from bad STL shell readings on the seen set; the frozen gate accepts nothing, and P1 is vacuous on the held-out set. `docs/stressbench-results.md` §17. STOP.

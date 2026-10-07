@@ -1004,7 +1004,7 @@ pub fn run(rows: &mut Rows, md: &mut String, stage: &str, fams: &[String], hs: &
         let worst = acc.iter().map(|r| r.d()).fold((0.0f64, 0.0f64), |m, (a, b)| (if a.abs() > m.0.abs() { a } else { m.0 }, if b.abs() > m.1.abs() { b } else { m.1 }));
         md.push_str(&format!(
             "\n### P1 (held-out, frozen gate)\n\n**{}**: {} of {} graded cond readings accepted; {} accepted readings outside ±{PASS_PTS} points. Worst accepted Δ: max {:+.2}, 99.9th {:+.2} points.\n",
-            if bad.is_empty() { "PASS" } else { "FAIL" },
+            if acc.is_empty() { "VACUOUS (the gate accepts no reading)" } else if bad.is_empty() { "PASS" } else { "FAIL" },
             acc.len(),
             cond.len(),
             bad.len(),

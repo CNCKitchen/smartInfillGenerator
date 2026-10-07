@@ -1670,3 +1670,174 @@ the same as §15 to the printed digit.
 None reads outside −5 … +6 %.** Every run that failed the band (31 on the U-notch, 2 on the
 V-notch) was flagged.
 
+## 17. The surface shell on STL imports (DESIGN §29): no quality gate exists (2026-10-07)
+
+**Why:** the §27.6 surface shell reads at print resolution 2–3× closer than the painted field, but
+it is gated to STEP imports because the tessellation IS its element mesh. DESIGN §29 asked whether
+an STL can be **conditioned** into an acceptable element mesh and a **measured quality gate**
+(Q1–Q5) put in place of "STEP only". The plan was pre-registered (`7839f56`) and amended before any
+run (`84c9aa1`). The gate was fitted on the seen set and frozen (`17d2889`) before the held-out run.
+Tables: `stressbench-out/s29_seen.md` (stage A), `s29_seen_decomp.md` (stage A plus the
+exploratory decomposition) and `s29_held.md` (stage B).
+
+### 17.1 What was built
+
+| piece | where |
+|---|---|
+| dec. 3 conditioning: longest-edge bisection, aspect 2.5, target h, floor h/4 | `surfshell::condition` (exactly `capped_edges`) |
+| dec. 9 sliced conditioning (reported arm) | `surfshell::condition_sliced` |
+| Q1–Q5 over a region, adjacency from the whole mesh | `surfshell::mesh_quality`, `mesh_quality_in` |
+| the benchmark | `stressbench s29 --stage A` or `--stage B` (`s29.rs`) |
+
+* **Found before any run:** dec. 3 cannot remove slivers. Bisection never improves a triangle's
+  smallest angle, so a needle keeps its apex angle and a diagonal-split strip reproduces itself:
+  * a 60 × 1.3 mm strip at h 0.5 ends at median aspect 5.1, with 11 % of its elements above
+    `MAX_ASPECT` (`bisection_keeps_the_smallest_angle`);
+  * Stefan's decision: keep dec. 3 graded and add the sliced arm, reported only;
+  * on the same strip, the sliced arm gives median aspect 1.76 with 99.9 % of the area at aspect ≤ 3
+    (`slicing_removes_slivers`);
+  * both conditioners tile 3 000 random facets exactly (area, plane, winding).
+* **Guards:**
+  * 150 core lib tests pass.
+  * `regbench --check` gives +0.000 % on all 91 quality metrics against a baseline saved at
+    `7839f56`.
+  * The committed `regbench-baseline.tsv` predates later optimizer changes and reads up to ±0.33 %
+    on HEAD itself, with or without this work.
+
+### 17.2 Stage A: the seen set, and the gate it fits (DESIGN §29.3)
+
+* **Parts:** the round cantilever, T7, T8 r 0.5 / 1 / 2, the groove and the hook.
+* **Runs:** h 0.5 and 0.25 at the app grid; variants S5 / S15 / S30 / SC; readers chip / chipS / card.
+  That is 330 graded readings per arm.
+* **Pass:** the max and the 99.9th percentile are both within ±3.0 points of T0.
+
+| part | raw | **cond** (graded) | sliced |
+|---|---|---|---|
+| round cantilever | 0 of 18 (reads nothing: every element of the full-length strips is above `MAX_ASPECT`) | 9 of 18 | 12 of 18 |
+| T7 fillet | 13 of 72 | 9 of 72 | 5 of 72 |
+| T8 r 0.5 | 17 of 48 | 5 of 48 | 7 of 48 |
+| T8 r 1 | 15 of 48 | 7 of 48 | 2 of 48 |
+| T8 r 2 | 16 of 48 | 16 of 48 | 8 of 48 |
+| groove | 32 of 72 | 18 of 72 | 21 of 72 |
+| hook | 17 of 24 | 0 of 24 | 0 of 24 |
+| **all** | **110 of 330** | **64 of 330** | **55 of 330** |
+
+**The pre-declared fit returns the empty gate.**
+* Every passing cond reading has a failing reading at or below it on all five statistics: 1 − Q1,
+  aspect p99, θ max, sag/h max and open + non-manifold edges. This was checked exactly. So no
+  thresholds accept a passing reading without accepting a failing one.
+* Example: T7 LC1 at h 0.5 on S15 fails at −14.2 points, with Q1 = 1, aspect p99 3.0, θ max 15.4°,
+  sag/h 0.07 and no defects.
+* Frozen: accept nothing.
+
+### 17.3 Where a Δ comes from (exploratory, not pre-registered; `s29_seen_decomp.md`)
+
+This was added after the fit and was not used by it.
+* **T0x** is T0's own working-mesh elements read on each STL solve's displacement field.
+* **Solve** = T0x − T0: the same elements on another voxelization of other facets.
+* **Mesh** = arm − T0x: two element meshes on one field.
+
+The table gives points of the reference (chip and card max), median per part and variant.
+
+| share | medians by part and variant | within ±3 |
+|---|---|---|
+| solve | −1.0 … +1.9 on S5 / S15 / S30, except the groove's S30 (−7.8) and the 30° cantilever (+12.5, a 12-gon's own stress); SC +2.7 … +17.1 | 145 of 220 |
+| mesh, raw | −6.7 … +15.5 | 96 of 208 |
+| mesh, cond | −3.0 … +65.1 | 60 of 220 |
+| mesh, sliced | −2.5 … +26.4 | 54 of 220 |
+
+* **The element mesh at the hot spot dominates, in both directions:**
+  * at h 0.5, S15 / S30 read 5 … 10 points *below* T0's elements, the same in all three arms. The
+    15–30° fillet facets are under h, so every conditioner passes them through, and the facets
+    themselves are the elements;
+  * at h 0.25, splitting them reads *higher*: sliced +14 … +16, cond +3 … +20, raw −1 … +5;
+  * slivers left by dec. 3 add noise: cond S5 at h 0.25 reads +19.6, with 0 of 26 within ±3.
+* **It is not a size offset against T0.** In the scored regions T0's elements are the smallest:
+  median region max edge 0.56 h at h 0.5, against 0.76–0.87 h for the arms.
+* **Determinism:** a rerun reproduces every pre-registered reading. 17 of 1 074 rows differ in the
+  6th–7th digit (the hook at h 0.25, at most 0.0003 points).
+
+### 17.4 Stage B: held-out parts and real exports (`s29_held.md`)
+
+* **Held-out parts:** the U-notch and V-notch, each as S5 / S15 / S30 / SC.
+* **Real exports:** seven files.
+  * Stefan's CAD defaults:
+    * the groove: coarse 410, medium 1 396 and fine 21 600 triangles;
+    * the hook: coarse 1 006 and fine 4 168;
+    * a new Ø12 U-notch, 0.4 mm wide with root r 0.2: 12 096.
+  * `hook5 v3.stl` (SpaceClaim): 17 658.
+* **Runs:** both h at three placements: the app grid, an offset of (½, 0, 0)·h and an offset of
+  (¼, ¼, ¼)·h. That is 702 graded readings per arm.
+
+**P1 is vacuous.** The frozen gate accepts 0 of 702 readings, so no accepted reading can fail. The
+acceptance rate is 0 % on every variant and every export, by construction. The arms without a gate:
+
+| part | raw | **cond** | sliced | cond Δ max, median [range] |
+|---|---|---|---|---|
+| U-notch | 82 of 216 | 59 of 216 | 50 of 216 | +6.7 [−14.5 … +109.1] |
+| V-notch | 58 of 216 | 42 of 216 | 32 of 216 | +9.8 [−16.7 … +95.1] |
+| groove exports | 50 of 162 | 10 of 162 | 30 of 162 | +21.3 [−11.0 … +202.1] |
+| hook exports | 23 of 54 | 4 of 54 | 1 of 54 | +12.3 [+2.5 … +75.4] |
+| new U-notch export | 24 of 54 | 16 of 54 | 23 of 54 | +11.5 [+0.1 … +127.7] |
+| **all** | **237 of 702** | **131 of 702** | **136 of 702** | |
+
+The real exports. Δ max vs T0 in points, median [range], chip and card:
+
+| export | raw | cond | sliced |
+|---|---|---|---|
+| groove coarse (410) | +1.8 [−18.1 … +25.8] | +36.6 [−9.9 … +202.1] | +3.0 [−17.6 … +27.9] |
+| groove medium (1 396) | +0.1 [−9.0 … +11.1] | +13.7 [−1.8 … +49.7] | +9.0 [−4.2 … +30.5] |
+| groove fine (21 600) | +7.4 [−1.6 … +14.8] | +65.5 [+15.0 … +120.3] | +8.8 [−1.4 … +16.5] |
+| hook coarse (1 006) | +0.4 [−6.3 … +6.7] | +16.6 [+3.0 … +28.1] | +20.4 [+2.1 … +28.2] |
+| hook fine (4 168) | +8.1 [+3.7 … +14.5] | +27.2 [+13.2 … +75.4] | +10.8 [+6.3 … +15.1] |
+| `hook5 v3.stl` (17 658) | +2.3 [+0.3 … +3.7] | +4.6 [+2.6 … +9.6] | +8.3 [+4.5 … +12.2] |
+| new U-notch (12 096) | +2.6 [−7.9 … +15.7] | +41.1 [+0.1 … +127.7] | +5.7 [−0.0 … +18.0] |
+
+* **The raw STL working mesh is closest to T0 on every export.** Both conditioners read higher.
+* **A shared grid origin does not remove the solve share.** At the offset placements every arm's
+  grid starts at T0's lower bound. Even so, the solve share is within ±3 in only 87 and 109 of 156,
+  against 95 of 156 at the app grid. The facets make the two solves differ, not the grid placement.
+* **Held-out parts with thin gaps.** The U-notch at h 0.5, and the new 0.4 mm U-notch at both h, are
+  bridged in the global model (§15.4, §28.6). There T0 itself reads down to −84 % and −94 % of the
+  reference. P1 is relative to T0, so these runs still count.
+
+### 17.5 The deep-probe arm (dec. 8, report only)
+
+A1eq's deepest reading, as an error % against the reference. The STEP arm here is not
+re-tessellated.
+
+| part | STEP | raw STL | conditioned (dec. 3) |
+|---|---|---|---|
+| seen: shafts and groove (stage A) | −5.1 … +10.2 | −33.1 … +16.4 | −33.1 … +31.1 |
+| seen: hook (stage A, S5 … SC) | +0.9 … +1.7 | +1.4 … +27.3 | +2.9 … +46.5 |
+| U-notch | −48.2 … +8.9 | −60.5 … +0.1 | −60.5 … +2.5 |
+| V-notch | −4.8 … +7.3 | −19.0 … +2.9 | −19.0 … +11.6 |
+| groove exports (coarse / medium / fine) | +1.3 … +10.5 | +2.2 … +10.1 / −5.6 … −0.7 / −1.6 … +1.0 | +1.7 … +30.8 / −5.7 … +9.5 / −1.9 … +1.7 |
+| `hook5 v3.stl` | +0.5 … +2.0 | −0.7 … +2.8 | +0.2 … +4.9 |
+| hook coarse / fine | +0.5 … +2.0 | +12.5 … +21.4 / −0.2 … +2.4 | +8.6 … +30.5 / +0.5 … +4.6 |
+
+* **On `hook5 v3.stl` the probe reads the throat wall within about a point of STEP**, at every h and
+  placement.
+  * The open observation (A1eq 12.67 MPa where cells read 20.30, Stefan's screenshot) does not
+    reproduce with the bench's click rule.
+  * It needs his project file, as `s28stl` concluded.
+* **On coarse STL facets the probe is unreliable**, at −33 … +46 %. That is §28 dec. 10's facet note,
+  measured. Conditioning the surface does not help it, because A1eq reads the facets' own normals.
+
+### 17.6 Verdict and STOP
+
+* **P1: vacuous.** The gate fitted on the seen set accepts nothing, so no held-out reading was
+  accepted and none could fail. That is not a pass in any useful sense. The pre-registered
+  consequence is that the feature is useless whatever P1 says, and that is Stefan's call.
+* **Why no gate can work, on this evidence:**
+  * at a concentration, the shell's peak is not invariant to the element mesh at the ±3-point
+    level. On one identical displacement field, well-shaped meshes of the same surface read
+    5 … 65 points apart, in both directions;
+  * T0 is one such mesh among several, not a reference;
+  * Q1–Q5 describe whether a mesh is *good*, and all of these meshes are good.
+* **The raw STL working mesh is the closest of the three arms to T0**: 34 % within ±3 held out,
+  against 19 % for each conditioner. Conditioning makes the reading worse, not better.
+
+**STOP** for Stefan's decision (DESIGN §29.4 step 5). No app change was made: `web/` and
+`filasim-wasm` are untouched.
+
