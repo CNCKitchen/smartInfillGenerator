@@ -62,21 +62,21 @@ const GR_FIXED: u32 = 54;
 const GR_LOAD: u32 = 56;
 const GR_NOTCH: [u32; 1] = [55];
 
-fn root() -> PathBuf {
+pub(crate) fn root() -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 /// A STEP part as the app imports it, plus its dense→entity table.
-struct StepPart {
+pub(crate) struct StepPart {
     name: &'static str,
     step: PathBuf,
-    part: Part,
-    ents: Vec<u32>,
+    pub(crate) part: Part,
+    pub(crate) ents: Vec<u32>,
     /// meshStep's global options for this file (`retess.mjs` prints them).
     max_edge: f64,
 }
 
-fn load_step_part(name: &'static str, step: &str) -> Option<StepPart> {
+pub(crate) fn load_step_part(name: &'static str, step: &str) -> Option<StepPart> {
     let bin = format!("target/s28/geom/{name}.bin");
     let out = std::process::Command::new("node")
         .current_dir(root())

@@ -39,6 +39,7 @@ mod readers;
 mod reliability;
 mod render;
 mod s28;
+mod s28stl;
 mod shaftcase;
 mod smooth;
 mod stage1;
@@ -252,6 +253,14 @@ fn main() {
             s28::vnotch_reference(&mut md, levels);
             print!("{md}");
             write_out("s28_vnotch_ref.md", &md);
+        }
+        "s28stl" => {
+            let hs: Vec<f64> = arg_value(&args, "--h").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_else(|| vec![0.5, 0.25]);
+            let mut md = String::new();
+            let global = args.iter().any(|a| a == "--global");
+            s28stl::run(&mut md, &hs, global);
+            print!("{md}");
+            write_out(if global { "s28_stl_hook_global.md" } else { "s28_stl_hook.md" }, &md);
         }
         "s28bodies" => {
             let mut md = String::new();

@@ -2646,3 +2646,81 @@ Run as pre-registered in §28.7 (`stressbench s28 --fam vnotch`; details in [doc
   * Across both tests, 300 runs are unflagged and none reads outside −5 … +6 %.
 
 **stressbench log (2026-10-06).** §28.6 thin-gap flag built (display only) and validated: the held-out V-notch passes both rules; the result-legend switches "material stress" and "surface recovery" were removed at Stefan's request. `docs/stressbench-results.md` §16.
+
+## 29. Surface shell on STL imports — conditioned elements and a quality gate (plan 2026-10-07; pre-registered, nothing run)
+
+**Why.** The §27.6 surface shell is the only reading that computes stress *on* the outer surface at print resolution: the viewport "Surface" chip (§27.6b) and the refine card's Surface/Both methods. Measured 2–3× closer than the painted cell field at h ≈ 0.5 (roundbar fillet −5 … −11 % against −19 … −36 %). It is gated to STEP imports (§27.6 dec. B) because the triangles ARE the element mesh, and an STL's quality is unknown. Most users bring STLs, so the reading is unavailable to them.
+
+The question (Stefan, 2026-10-07): can an STL be **conditioned** into an acceptable element mesh, and can a **measured quality gate** replace "STEP only"? It is answered by a benchmark before any app change.
+
+**Facts this plan builds on (checked 2026-10-07):**
+- **Normal.** The shell already uses each triangle's OWN plane for the depth direction and the σ·n = 0 closure (`surfshell.rs`, `shell_stress`), on STEP too. meshStep's triangles are flat facets as well. A smoothed vertex normal is *not* an option: a constant-strain element only knows the in-plane strain, and closing on a tilted plane needs ∂u/∂n, the noisy component the shell exists to discard. The normal error is therefore bounded by the faceting angle θ: at most θ/2.
+- **Shape.** The STL working mesh is a 1→4 barycentric split to diag/60 (`subdivided_with_parents`). That keeps every sliver a sliver. STEP gets longest-edge bisection with an aspect cap of 2.5 (`capped_edges`). The shell drops elements above aspect 20 (`MAX_ASPECT`). Its honest size window is edge/h ≈ 0.2–2.5 (§27.6 dec. G).
+- **Jacobian.** Constant per linear triangle (2·area), so it only detects degeneracy. It is not a quality signal here.
+- **Global solve.** STL and STEP agree. The hook with identical loads, `stressbench s28stl`: deep probe and box cells within ≈ 1 % between imports at six hot spots. Facet sag at print h is far below a cell: a 1 mm fillet at 15° sags ≈ 0.009 mm.
+
+### 29.1 Decisions
+
+| # | Topic | Decision |
+|---|-------|----------|
+| 1 | Scope | The §27.6 shell only: the whole-model chip and the refine card's **Surface** method. **Both** is excluded, because an h/4 box puts the shell in its known overshoot range (§27.6). An optional, report-only arm runs the §28 deep probe on the same conditioned surface (dec. 8). |
+| 2 | Normal | The facet's own normal, unchanged. Vertex-normal variants are not run (see above). |
+| 3 | Conditioning | A **shell-only element mesh**: longest-edge bisection with aspect cap 2.5 and a target edge of 1·h (floor h/4), `capped_edges` semantics. It is applied to the triangles the shell reads: the whole surface for the chip, the box region for the card. Each child inherits its parent's BC membership and patch. **The working mesh, voxelization and solve are untouched**, so regbench and the STL/3MF paths stay byte-identical (§18 dec. 3). |
+| 4 | Quality metrics | Computed over the elements the reading is taken from (scored, after conditioning). **Q1** fraction with edge/h in [0.2, 2.5]. **Q2** aspect distribution, the shell's own `emax²/((4/√3)·A)`. **Q3** facet angle θ between edge-adjacent elements whose dihedral is under the 30° crease (`CREASE_COS`), i.e. smooth regions only; θ/2 bounds the normal error. **Q4** sag/h ≈ L·θ/(8h) on those edges. **Q5** mesh defects: open and non-manifold edges. All are reported per run, whether or not they enter the gate. |
+| 5 | Gate | Thresholds on Q1–Q5 are **fitted on the seen set (stage A) and frozen in §29.3 with a commit BEFORE stage B runs.** The gate is a per-reading predicate ("this region's elements are fit to read"), not a per-file one. A part can be readable at its fillet and not at a coarse boss. |
+| 6 | Baseline | The **STEP shell** (meshStep auto tessellation, today's gated path) at the same part, load case, h and placement. "No worse than what ships" is the bar. Error against the reference is reported for both. |
+| 7 | BCs on STL arms | STL-like variants are produced from the STEP, so the bench knows their CAD faces. It uses them **only** to place loads and supports and to define the scored scope. The arm under test never sees them; it gets 10° patches like the app. Real exporter STLs get faces by proximity to the STEP (`s28stl::faces_by_proximity`). |
+| 8 | Deep-probe arm (report only) | §28 deep probe on raw STL, on the conditioned STL as the box surface, and on STEP. It feeds the open hook-STL observation (A1eq 12.67 MPa where cells read 20.30 and Ansys 19.8; Stefan's project file still to come). It is not part of the pass rule. |
+
+### 29.2 Benchmark (pre-registered 2026-10-07)
+
+**Command.** `stressbench s29`; outputs `docs/stressbench-out/s29_*.md` and results `docs/stressbench-results.md` §17.
+
+**Seen set (stage A; fits the gate):**
+- Round cantilever: synthetic revolve; facet angle set by the division count (72 / 24 / 12 = 5° / 15° / 30°); closed-form σ = M·y/I.
+- Roundbar fillet, `roundbarwithstep.step`: verification-manual §7.12 Ansys, LC1–3.
+- T8 shaft fillets r 0.5 / 1 / 2: E0.1 references.
+- Grooved shaft, `shaftWithGroove.step`: axisymmetric reference, three load cases.
+- Hook, `CNCKTestHook.step`: Ansys extrapolated 11.556 MPa von Mises on the throat wall.
+
+**Held-out (stage B; gate frozen first):**
+- U-notch (`unotchShaft.step`) and V-notch (`vnotch.step`), with their §28 axisymmetric references. The shell has never been run on them.
+- **Real-exporter STLs:** `hook5 v3.stl` (Ansys SpaceClaim export) plus default exports of two or three reference parts from Stefan's CAD. Their tessellations are new even where the geometry is seen.
+
+**Tessellation variants per STEP** (`scripts/stressbench/tess-variants.mjs`, cached under `target/s29/geom`):
+- **T0:** meshStep auto, the STEP arm.
+- **S5, S15, S30:** normalDeviation 5° / 15° / 30°, no max edge, surfaceDeviation 0.01 mm.
+- **SC:** "CAD default": normalDeviation 15°, surfaceDeviation 0.1 mm, no max edge, giving long slivers on developable faces.
+
+**Arms per variant:**
+- **raw:** the app's STL working mesh, i.e. barycentric split to diag/60 and 10° patches.
+- **conditioned:** dec. 3.
+- **T0:** the baseline.
+
+**Resolution:** h 0.5 and 0.25 at the app grid. Stage B adds the offsets (0.5, 0, 0)·h and (0.25, 0.25, 0.25)·h.
+
+**Readers:**
+- Chip: shell max and 99.9th percentile over the scored scope, as on the card; smoothed shellS as with the chip's smooth toggle.
+- Card: Surface method in a §27 box (refine 4, ±8) clicked at the painted max.
+
+**Pass rule (stage B):**
+- **P1.** On every held-out run the frozen gate **accepts**, the conditioned STL shell reads within **±3.0 points** of the T0 shell, for both the max and the 99.9th percentile.
+- **P2.** No failure is tuned against. If P1 fails, the result is reported in §17 and work stops for Stefan's decision, as after §13 and §28.5.
+
+**Reported, not graded:**
+- The gate's acceptance rate per variant and on the real exports. If it rejects every realistic export, the feature is useless whatever P1 says, and that is Stefan's call.
+- The raw arm, expected to fail on slivers: it shows why conditioning is needed.
+- The deep-probe arm.
+
+### 29.3 Gate thresholds (to be frozen after stage A, before stage B)
+
+_Empty until stage A runs. Filled with the thresholds, the seen-set table they were fitted on, and the commit hash. Stage B may not start before that commit._
+
+### 29.4 Build order
+
+1. **Core:** `surfshell::condition(tris, h) -> (tris, parent)`, and `surfshell::mesh_quality(tris, h) -> MeshQuality` (Q1–Q5). Unit tests: a sliver is split to aspect ≤ 2.5; a planar patch keeps its area exactly; Q3/Q4 on a known polygonal cylinder; open and non-manifold counts on a cut mesh. No change to `shell_stress`.
+2. **Bench:** `stressbench s29` per §29.2. Reuse `readers.rs` "shell" / "shellS", `s28stl.rs` (face mapping, STL working mesh) and the §28 reference loaders.
+3. **Stage A** on the seen set. Fit the gate, write §29.3, commit.
+4. **Stage B** on the held-out set. Write `docs/stressbench-results.md` §17 and §29.5 here.
+5. **Stop for Stefan's decision.**
+6. **Only if approved, app integration (M3):** the shell reads the conditioned mesh; the STEP-only predicate (`surfaceRefinable`, `surfaceResultBlockedReason` in `web/src/store.ts`) becomes the gate, evaluated in wasm per reading and with a reason string. Overlay mapping from conditioned elements to drawn triangles is decided then. Guards: `regbench --check` at +0.000 %, smoke-wasm gains the STL shell contract, and `node scripts/preflight.mjs` green after `npm run wasm`.
