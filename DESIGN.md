@@ -2805,7 +2805,7 @@ Each Δ splits into two shares:
 
 **Determinism.** A rerun reproduces every pre-registered reading. 17 of 1 074 rows differ in the 6th–7th significant digit (the hook at h 0.25, at most 0.0003 points); no pass flag or gate statistic moves.
 
-Committed before any stage-B run; the commit is recorded in the line below.
+Committed before any stage-B run: **`17d2889`** (gate and §29.3). The amendment, core and bench were committed in `84c9aa1`, the pre-registration in `7839f56`.
 
 ### 29.4 Build order
 
