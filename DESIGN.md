@@ -2758,9 +2758,54 @@ The question (Stefan, 2026-10-07): can an STL be **conditioned** into an accepta
 - The raw arm, expected to fail on slivers: it shows why conditioning is needed.
 - The deep-probe arm.
 
-### 29.3 Gate thresholds (to be frozen after stage A, before stage B)
+### 29.3 Gate thresholds: fitted on stage A and frozen (2026-10-07). The fit accepts nothing.
 
-_Empty until stage A runs. Filled with the thresholds, the seen-set table they were fitted on, and the commit hash. Stage B may not start before that commit._
+**Stage A** (`stressbench s29 --stage A`; tables in [docs/stressbench-out/s29_seen.md](docs/stressbench-out/s29_seen.md)).
+
+* **Parts:** five seen parts: the round cantilever, the T7 fillet, T8 r 0.5 / 1 / 2, the groove and the hook.
+* **Runs:** h 0.5 and 0.25 at the app grid; variants S5 / S15 / S30 / SC (the cantilever has no SC).
+* **Readers:** chip, chipS and card, giving 330 graded readings per arm.
+
+| arm | within ±3.0 points of T0, max and 99.9th | worst Δ max |
+|---|---|---|
+| raw (the STL working mesh) | 110 of 330; 18 read nothing (the cantilever's strips, all above `MAX_ASPECT`) | +26.2 |
+| **cond** (dec. 3, graded) | **64 of 330** | +95.7 |
+| sliced (dec. 9, reported) | 55 of 330 | +29.8 |
+
+**The fit (implementation note 4) returns the empty gate.**
+* Every one of the 64 passing cond readings has a failing reading at or below it on all five statistics. This was checked exactly, not only on the search grid. So no thresholds on 1 − Q1, aspect p99, θ max, sag/h max and open + non-manifold accept a passing seen reading without also accepting a failing one.
+* Example: T7 LC1, h 0.5, S15, chip. It fails at −14.2 points, yet its statistics are as clean as any pass: Q1 = 1, aspect p99 3.0, θ max 15.4°, sag/h 0.07, no defects.
+
+**Frozen: `s29::GATE = [−∞; 5]`, accept nothing.**
+* Stage B cannot accept a reading. P1 is therefore **vacuous** there, and the acceptance rate is 0 % by construction.
+* Stage B still runs as pre-registered, for the reported numbers.
+
+**Why, measured after the fit and not used by it** (exploratory; `s29_seen_decomp.md`).
+
+Each Δ splits into two shares:
+* the **solve's** share, T0x − T0: T0's own elements read on the STL solve's field, against T0's own reading;
+* the **element mesh's** share, arm − T0x: an arm's elements against T0's elements on that same field.
+
+| share (points of the reference, chip and card max; median per part and variant) | medians | within ±3 |
+|---|---|---|
+| solve, T0x − T0 | −1.0 … +1.9 on S5 / S15 / S30, except the groove's S30 (−7.8) and the 30° cantilever (+12.5); SC +2.7 … +17.1 | 145 of 220 |
+| element mesh, raw − T0x | −6.7 … +15.5 | 96 of 208 |
+| element mesh, cond − T0x | −3.0 … **+65.1** (T8 r 0.5 S5) | **60 of 220** |
+| element mesh, sliced − T0x | −2.5 … +26.4 | 54 of 220 |
+
+* **The element mesh at the hot spot dominates, in both directions.** It does not vary monotonically with anything Q1–Q5 measures. Medians over the non-synthetic parts:
+  * **At h 0.5,** S15 and S30 read 5 … 10 points *below* T0's elements, the same in all three arms. At a 1 mm fillet the 15–30° STL facets are already under h, so every conditioner passes them through unchanged: the facets themselves are the elements, and they read the peak lower.
+  * **At h 0.25,** splitting those facets reads *higher*: sliced +14 … +16 on S5 / S15 / S30, cond +3 … +20, raw −1 … +5.
+  * The slivers dec. 3 leaves add noise on top: cond S5 at h 0.25 reads +19.6, with 0 of 26 within ±3.
+* **It is not a size offset against T0.** In the scored regions T0's own elements are the smallest: median region max edge 0.56 h at h 0.5, against 0.76–0.87 h for the arms.
+* **The solve** contributes little, except where the facets are coarse:
+  * SC at a fillet voxelizes differently, +12 … +30;
+  * the 30° cantilever is a 12-gon prism, whose own bending stress is about 13 % above the round bar's.
+* **The obstacle is not a recognisable bad STL.** At a concentration, the shell's peak is **not invariant to the element mesh at the ±3-point level**, even for well-shaped elements on an identical field. T0 is one tessellation among several that read differently, and Q1–Q5 cannot tell them apart because all of them are "good" meshes.
+
+**Determinism.** A rerun reproduces every pre-registered reading. 17 of 1 074 rows differ in the 6th–7th significant digit (the hook at h 0.25, at most 0.0003 points); no pass flag or gate statistic moves.
+
+Committed before any stage-B run; the commit is recorded in the line below.
 
 ### 29.4 Build order
 

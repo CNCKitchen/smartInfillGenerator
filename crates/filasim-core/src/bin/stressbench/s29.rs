@@ -52,8 +52,10 @@ const PASS_PTS: f64 = 3.0;
 /// The gate's five statistics (implementation note 4), in this order.
 pub const GATE_STATS: [&str; 5] = ["1-Q1", "aspect p99", "θ max (°)", "sag/h max", "open+nonmanifold"];
 /// The FROZEN gate (§29.3): accept when every statistic is at or under its
-/// threshold. `None` until stage A has been fitted and committed.
-pub const GATE: Option<[f64; 5]> = None;
+/// threshold. Fitted on stage A by implementation note 4: every passing seen
+/// reading has a failing one at or below it on all five statistics, so the
+/// fit accepts nothing and every threshold tightens to −∞.
+pub const GATE: Option<[f64; 5]> = Some([f64::NEG_INFINITY; 5]);
 
 /// One load case.
 struct Lc {
@@ -664,7 +666,17 @@ fn run_family(fam: &Family, hs: &[f64], places: &[(&str, Option<[f64; 3]>)], dee
                             recs.push(rec);
                         }
                     }
-                    println!("{line}");
+                    // EXPLORATORY (added after stage A, never graded or fitted):
+                    // T0's own elements read on this STL solve, in its box.
+                    // T0x − T0 is the solve's share of a Δ (another
+                    // voxelization of other facets); arm − T0x the element
+                    // mesh's, on one field.
+                    let rx = read_arm(&Arm { els: &t0imp.work.tris, par: &wpar0, imp: &t0imp }, &sv, fam, &plan, &opts);
+                    for (k, rd) in READERS.iter().enumerate() {
+                        recs.push(Rec { fam: fam.tag.clone(), lc: lc.name.into(), h, place: place.into(), variant: vname.clone(), arm: "T0x".into(), reader: rd, reference: lc.reference, r: rx[k].clone(), t0: r0[k].clone() });
+                    }
+                    let dx = 100.0 * (rx[0].max - r0[0].max) / lc.reference;
+                    println!("{line} | T0x/chip {dx:+.1}");
                     if !sv.converged {
                         eprintln!("    {vname} solve did not converge");
                     }
@@ -898,7 +910,40 @@ fn save_tsv(path: &str, recs: &[Rec]) {
 }
 
 /// `stressbench s29 --stage A|B [--fam ..] [--h 0.5,0.25] [--no-deep]`.
-pub fn run(rows: &mut Rows, md: &mut String, stage: &str, fams: &[String], hs: &[f64], deep_on: bool) {
+/// EXPLORATORY (after stage A): each Δ split into the solve's share
+/// (T0x − T0: T0's elements on the STL field vs on their own) and the element
+/// mesh's (arm − T0x: two element meshes on one field), points of the
+/// reference, chip and card max. Median [min … max] per part and variant.
+fn decomposition(md: &mut String, recs: &[Rec]) {
+    let find = |r: &Rec, arm: &str| recs.iter().find(|x| x.arm == arm && x.fam == r.fam && x.lc == r.lc && x.h == r.h && x.place == r.place && x.variant == r.variant && x.reader == r.reader);
+    let mut keys: Vec<(String, String)> = Vec::new();
+    for r in recs.iter().filter(|r| r.arm == "T0x") {
+        let k = (r.fam.clone(), r.variant.clone());
+        if !keys.contains(&k) {
+            keys.push(k);
+        }
+    }
+    if keys.is_empty() {
+        return;
+    }
+    let span = |mut v: Vec<f64>| -> String {
+        v.retain(|x| x.is_finite());
+        if v.is_empty() {
+            return "—".into();
+        }
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        format!("{:+.1} [{:+.1} … {:+.1}]", v[v.len() / 2], v[0], v[v.len() - 1])
+    };
+    md.push_str("\n### Where a Δ comes from (exploratory, added after stage A; not pre-registered)\n\nT0x = T0's own working-mesh elements read on the STL solve's field, in the STL solve's box. **Solve** = T0x − T0: the same elements on another voxelization of other facets. **Mesh** = arm − T0x: two element meshes on one field. Points of the reference, max of the chip and card readers, median [min … max] over load cases and h.\n\n| part | variant | solve | mesh: raw | mesh: cond | mesh: sliced |\n|---|---|---|---|---|---|\n");
+    for (fam, var) in keys {
+        let base: Vec<&Rec> = recs.iter().filter(|r| r.arm == "T0x" && r.fam == fam && r.variant == var && r.reader != "chipS").collect();
+        let solve: Vec<f64> = base.iter().map(|r| 100.0 * (r.r.max - r.t0.max) / r.reference).collect();
+        let mesh = |arm: &str| -> Vec<f64> { base.iter().filter_map(|x| find(x, arm).map(|a| 100.0 * (a.r.max - x.r.max) / x.reference)).collect() };
+        md.push_str(&format!("| {fam} | {var} | {} | {} | {} | {} |\n", span(solve), span(mesh("raw")), span(mesh("cond")), span(mesh("sliced"))));
+    }
+}
+
+pub fn run(rows: &mut Rows, md: &mut String, stage: &str, fams: &[String], hs: &[f64], deep_on: bool, tsv: &str) {
     let t_all = Instant::now();
     let places: Vec<(&str, Option<[f64; 3]>)> = if stage == "B" { std::iter::once(("app", None)).chain(OFFSETS_B.iter().map(|(k, d)| (*k, Some(*d)))).collect() } else { vec![("app", None)] };
     md.push_str(&format!(
@@ -912,7 +957,7 @@ pub fn run(rows: &mut Rows, md: &mut String, stage: &str, fams: &[String], hs: &
             run_family(&fam, hs, &places, deep_on, &mut recs, &mut deeps);
         }
     }
-    save_tsv(&format!("target/s29/readings_{stage}.tsv"), &recs);
+    save_tsv(tsv, &recs);
     md.push_str("\n### Readings\n");
     table(md, &recs, GATE.as_ref());
     let graded = |arm: &str| -> Vec<&Rec> { recs.iter().filter(|r| r.arm == arm && r.graded()).collect() };
@@ -977,6 +1022,7 @@ pub fn run(rows: &mut Rows, md: &mut String, stage: &str, fams: &[String], hs: &
     } else {
         md.push_str("\n**No frozen gate in this build (`s29::GATE` is None): P1 not evaluated.**\n");
     }
+    decomposition(md, &recs);
     deep_table(md, &deeps);
     md.push_str(&format!("\n{} readings, {:.0} s.\n", recs.len(), t_all.elapsed().as_secs_f64()));
 }

@@ -271,9 +271,11 @@ fn main() {
             let fams: Vec<String> = arg_value(&args, "--fam").unwrap_or_else(|| def.into()).split(',').map(|x| x.to_string()).collect();
             let hs: Vec<f64> = arg_value(&args, "--h").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_else(|| vec![0.5, 0.25]);
             let deep = !args.iter().any(|a| a == "--no-deep");
+            let out = arg_value(&args, "--out").unwrap_or_else(|| format!("s29_{}.md", if stage == "B" { "held" } else { "seen" }));
+            let tsv = format!("target/s29/{}.tsv", out.trim_end_matches(".md"));
             let mut md = String::new();
-            s29::run(&mut rows, &mut md, &stage, &fams, &hs, deep);
-            write_out(&arg_value(&args, "--out").unwrap_or_else(|| format!("s29_{}.md", if stage == "B" { "held" } else { "seen" })), &md);
+            s29::run(&mut rows, &mut md, &stage, &fams, &hs, deep, &tsv);
+            write_out(&out, &md);
         }
         "s28bodies" => {
             let mut md = String::new();
