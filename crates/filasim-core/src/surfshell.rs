@@ -616,6 +616,409 @@ pub fn scored_tris(
         .collect()
 }
 
+// ------------------------------------------- element conditioning (DESIGN §29)
+
+/// Budget for [`condition`]: the `capped_edges` stop. Far above any part the
+/// app grids (a whole Ø20 × 50 shaft at h 0.25 conditions to ~130 k elements);
+/// it exists so a pathological input cannot run away, not to shape the mesh.
+pub const CONDITION_MAX_TRIS: usize = 4_000_000;
+
+/// A **shell-only element mesh** (DESIGN §29.1 dec. 3): longest-edge bisection
+/// to a target edge of `h` with an aspect cap of 2.5 and a floor of `h/4` —
+/// exactly [`TriMesh::capped_edges`](crate::TriMesh::capped_edges), the rule a
+/// STEP import already gets. Returns the elements and, per element, the index
+/// of the input triangle it came from, so a child inherits its parent's BC
+/// membership and patch.
+///
+/// Feed it the IMPORTED triangles, not an STL import's working mesh: the
+/// working mesh's 1→4 barycentric split divides a sliver's short edge by the
+/// same n as its long one, and the `h/4` floor then leaves needles that no
+/// bisection undoes (`Model::from_import` avoids that split on STEP for the
+/// same reason). Planar facets stay planar, so the geometry is unchanged; only
+/// the element shapes the shell differentiates on are.
+///
+/// **What it cannot do** (found building §29, before any run): bisection never
+/// improves a triangle's smallest angle (Rivara's bound is that it never
+/// halves it either). A needle keeps its apex angle down to the `h/4` floor,
+/// and a right-triangle sliver — half of a long quad split on its diagonal,
+/// what CAD exports put on cylinders and extrusions — reproduces itself at
+/// every level. A 60 × 1.3 mm strip at h 0.5 comes out at median shell aspect
+/// 5, with 11 % of its elements above [`MAX_ASPECT`]. [`condition_sliced`] is
+/// the second arm §29 measures beside this one.
+pub fn condition(tris: &[[f32; 9]], h: f64) -> (Vec<[f32; 9]>, Vec<u32>) {
+    let (m, parent) = crate::TriMesh::from_triangles(tris.to_vec()).capped_edges(h, CONDITION_MAX_TRIS);
+    (m.tris, parent)
+}
+
+/// The **sliced** shell element mesh (DESIGN §29.1 dec. 9, a reported arm):
+/// each facet is cut by lines perpendicular to its longest edge, spaced at the
+/// local facet height clamped to `[h/4, h]`, each line is divided at about the
+/// same spacing (never over `h`), and neighbouring lines are joined by the
+/// shorter diagonal. Unlike bisection this inserts points across a sliver's
+/// length, so a strip becomes near-square elements; what stays thin is only the
+/// tip of an acute corner, under `h/4`. A facet already no longer than `h` and
+/// within aspect 2.5 passes through, as does one under the `h/4` floor.
+///
+/// Elements keep the parent's plane and winding; the returned index is the
+/// parent, as for [`condition`].
+pub fn condition_sliced(tris: &[[f32; 9]], h: f64) -> (Vec<[f32; 9]>, Vec<u32>) {
+    let mut out = Vec::with_capacity(tris.len() * 4);
+    let mut parent = Vec::with_capacity(tris.len() * 4);
+    for (ti, t) in tris.iter().enumerate() {
+        let before = out.len();
+        slice_facet(t, h, &mut out);
+        parent.extend(std::iter::repeat(ti as u32).take(out.len() - before));
+        if out.len() >= CONDITION_MAX_TRIS {
+            // Budget spent: the rest pass through unchanged.
+            for (tj, u) in tris.iter().enumerate().skip(ti + 1) {
+                out.push(*u);
+                parent.push(tj as u32);
+            }
+            break;
+        }
+    }
+    (out, parent)
+}
+
+/// One facet of [`condition_sliced`], appended to `out`.
+fn slice_facet(t: &[f32; 9], h: f64, out: &mut Vec<[f32; 9]>) {
+    let v: [[f64; 3]; 3] = std::array::from_fn(|k| [t[3 * k] as f64, t[3 * k + 1] as f64, t[3 * k + 2] as f64]);
+    let len = [norm(sub(v[1], v[0])), norm(sub(v[2], v[1])), norm(sub(v[0], v[2]))];
+    let area = 0.5 * norm(cross(sub(v[1], v[0]), sub(v[2], v[0])));
+    // Longest edge first, cyclically, so the winding is kept.
+    let k = if len[0] >= len[1] && len[0] >= len[2] { 0 } else if len[1] >= len[2] { 1 } else { 2 };
+    let (p0, p1, p2) = (v[k], v[(k + 1) % 3], v[(k + 2) % 3]);
+    let c = len[k];
+    let floor = 0.25 * h;
+    let aspect = if area > 0.0 { c * c / (2.309401076758503 * area) } else { f64::INFINITY };
+    if c <= floor || area <= 0.0 || (c <= h && aspect <= 2.5) {
+        out.push(*t);
+        return;
+    }
+    // In-plane frame: e1 along the longest edge, e2 toward the opposite corner.
+    // The foot of that corner's altitude lies on the longest edge, so
+    // 0 ≤ x2 ≤ c, and (0,0) → (c,0) → (x2,y2) runs counter-clockwise.
+    let e1 = [(p1[0] - p0[0]) / c, (p1[1] - p0[1]) / c, (p1[2] - p0[2]) / c];
+    let d2 = sub(p2, p0);
+    let x2 = dot(d2, e1).clamp(0.0, c);
+    let off = [d2[0] - x2 * e1[0], d2[1] - x2 * e1[1], d2[2] - x2 * e1[2]];
+    let y2 = norm(off);
+    if !(y2 > 0.0) {
+        out.push(*t);
+        return;
+    }
+    let e2 = [off[0] / y2, off[1] / y2, off[2] / y2];
+    let at = |x: f64, y: f64| -> [f64; 3] {
+        [p0[0] + x * e1[0] + y * e2[0], p0[1] + x * e1[1] + y * e2[1], p0[2] + x * e1[2] + y * e2[2]]
+    };
+    // Height of the facet over x on the longest edge.
+    let top = |x: f64| -> f64 {
+        if x <= x2 {
+            if x2 > 0.0 { y2 * x / x2 } else { y2 }
+        } else if c > x2 {
+            y2 * (c - x) / (c - x2)
+        } else {
+            y2
+        }
+    };
+    let pieces = |l: f64, step: f64| -> usize { ((l / h).ceil().max((l / step.max(1e-12)).round())).max(1.0) as usize };
+    // A cross-section from the longest edge up to the facet's boundary, as
+    // (x, y) points bottom to top. `None` steps mark the two ends.
+    let line = |x: f64, step: f64| -> Vec<[f64; 2]> {
+        let tt = top(x);
+        let m = pieces(tt, step);
+        (0..=m).map(|j| [x, tt * j as f64 / m as f64]).collect()
+    };
+    // March from the apex's foot toward one end: the step is the local height
+    // the slice would end at (a square), clamped to [h/4, h]; the last slice
+    // takes whatever is left once less than half a step would remain.
+    let march = |dist: f64, slope: f64| -> Vec<(f64, f64)> {
+        let mut steps = Vec::new(); // (distance from the end, step taken)
+        if !(dist >= floor && slope.is_finite()) {
+            return steps; // that end is the apex's own short edge
+        }
+        let mut d = dist;
+        loop {
+            let s = (slope * d / (1.0 + slope)).clamp(floor, h);
+            if !(d - s >= 0.5 * s) {
+                break;
+            }
+            d -= s;
+            steps.push((d, s));
+        }
+        steps
+    };
+    // An end of the facet: its corner alone, or — when the apex's foot is
+    // within the floor of it — the whole short edge up to the apex.
+    let end_edge = |pe: [f64; 2], step: f64| -> Vec<[f64; 2]> {
+        let l = ((x2 - pe[0]).powi(2) + y2 * y2).sqrt();
+        let m = pieces(l, step);
+        (0..=m).map(|j| {
+            let f = j as f64 / m as f64;
+            [pe[0] + (x2 - pe[0]) * f, y2 * f]
+        }).collect()
+    };
+    let left = march(x2, y2 / x2);
+    let right = march(c - x2, y2 / (c - x2));
+    let first = |s: &[(f64, f64)]| s.first().map_or(h, |q| q.1);
+    let mut lines: Vec<Vec<[f64; 2]>> = Vec::new();
+    if x2 < floor {
+        lines.push(end_edge([0.0, 0.0], first(&right)));
+    } else {
+        lines.push(vec![[0.0, 0.0]]);
+        for &(d, s) in left.iter().rev() {
+            lines.push(line(d, s));
+        }
+    }
+    if x2 >= floor && c - x2 >= floor {
+        lines.push(line(x2, first(&left).min(first(&right))));
+    }
+    if c - x2 < floor {
+        lines.push(end_edge([c, 0.0], first(&left)));
+    } else {
+        for &(d, s) in right.iter() {
+            lines.push(line(c - d, s));
+        }
+        lines.push(vec![[c, 0.0]]);
+    }
+    // Zip neighbouring cross-sections, advancing on the shorter diagonal.
+    let d2d = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2);
+    let mut emit = |a: [f64; 2], b: [f64; 2], q: [f64; 2]| {
+        // Counter-clockwise in (e1, e2) = the parent's winding; drop slivers of
+        // zero area that a coincident point would make.
+        let cr = (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]);
+        if cr <= 0.0 {
+            return;
+        }
+        let (pa, pb, pq) = (at(a[0], a[1]), at(b[0], b[1]), at(q[0], q[1]));
+        out.push([
+            pa[0] as f32, pa[1] as f32, pa[2] as f32,
+            pb[0] as f32, pb[1] as f32, pb[2] as f32,
+            pq[0] as f32, pq[1] as f32, pq[2] as f32,
+        ]);
+    };
+    for w in lines.windows(2) {
+        let (mut a, mut b) = (w[0].clone(), w[1].clone());
+        // The facet boundary between the two tops runs along a slanted edge
+        // and is Δx·√(1 + slope²) long, over h on a steep side: divide it
+        // too. The points join the cross-section whose top is LOWER, so they
+        // rise toward the other top and every zipped triangle stays
+        // counter-clockwise (both are below the boundary line).
+        let (ta, tb) = (*a.last().unwrap(), *b.last().unwrap());
+        let span = ((tb[0] - ta[0]).powi(2) + (tb[1] - ta[1]).powi(2)).sqrt();
+        // Split it in proportion to its steepness (span/Δx), or when it is
+        // over 1.5·h; a near-level stretch of one slice width stays whole.
+        let k = if span > 0.0 {
+            ((span / (tb[0] - ta[0]).abs().max(1e-12)).round().max((span / (1.5 * h)).ceil()).max(1.0)) as usize
+        } else {
+            1
+        };
+        if k > 1 {
+            let pt = |m: usize| [ta[0] + (tb[0] - ta[0]) * m as f64 / k as f64, ta[1] + (tb[1] - ta[1]) * m as f64 / k as f64];
+            if ta[1] <= tb[1] {
+                a.extend((1..k).map(pt));
+            } else {
+                b.extend((1..k).rev().map(pt));
+            }
+        }
+        // The higher top steps onto its last point only after the other
+        // chain is done: otherwise a triangle could take three points of the
+        // one boundary segment, which is no triangle at all.
+        let rising = ta[1] <= tb[1];
+        let (mut i, mut j) = (0usize, 0usize);
+        while i + 1 < a.len() || j + 1 < b.len() {
+            let can_a = i + 1 < a.len() && (rising || i + 2 < a.len() || j + 1 >= b.len());
+            let can_b = j + 1 < b.len() && (!rising || j + 2 < b.len() || i + 1 >= a.len());
+            let adv_a = if !can_a {
+                false
+            } else if !can_b {
+                true
+            } else {
+                d2d(a[i + 1], b[j]) < d2d(a[i], b[j + 1])
+            };
+            if adv_a {
+                emit(a[i], b[j], a[i + 1]);
+                i += 1;
+            } else {
+                emit(a[i], b[j], b[j + 1]);
+                j += 1;
+            }
+        }
+    }
+}
+
+/// The shell's honest element-size window, longest edge over `h` (§27.6
+/// dec. G): under it an element differentiates inside one cell, over it the
+/// element averages across cells and flattens the peak.
+pub const EDGE_H_WINDOW: (f64, f64) = (0.2, 2.5);
+
+/// A fold under this (degrees) is float noise between coplanar elements, not
+/// faceting; such edges count as smooth but stay out of the Q3/Q4 statistics.
+pub const FOLD_MIN_DEG: f64 = 0.1;
+
+/// Q1–Q5 of DESIGN §29.1 dec. 4: whether a set of surface elements is fit to
+/// be differentiated by the shell. Percentiles take the sorted value at
+/// index `⌊q·n⌋`, the convention of the card's 99.9th percentile.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MeshQuality {
+    /// Elements the statistics are over.
+    pub elements: usize,
+    /// **Q1**: fraction of elements whose longest edge / h lies in
+    /// [`EDGE_H_WINDOW`].
+    pub q1_in_window: f64,
+    pub edge_h_min: f64,
+    pub edge_h_p50: f64,
+    pub edge_h_max: f64,
+    /// **Q2**: the shell's own aspect `emax²/((4/√3)·A)` (1 = equilateral),
+    /// its distribution, and the fraction above [`MAX_ASPECT`] (which the
+    /// shell drops).
+    pub aspect_p50: f64,
+    pub aspect_p95: f64,
+    pub aspect_p99: f64,
+    pub aspect_max: f64,
+    pub aspect_over_max: f64,
+    /// **Q3**: fold angle θ (degrees) between edge-adjacent elements whose
+    /// dihedral is under the smoothing crease ([`CREASE_COS`], 30°) — smooth
+    /// regions only; θ/2 bounds the facet normal's error. Over the folded
+    /// smooth edges (θ ≥ [`FOLD_MIN_DEG`]); zero when there are none.
+    pub smooth_edges: usize,
+    pub folded_edges: usize,
+    pub theta_p95: f64,
+    pub theta_max: f64,
+    /// **Q4**: facet sag over h, `L·θ/(8h)` on the folded smooth edges, where L
+    /// is the facets' mean width across the fold (each triangle's height over
+    /// the shared edge, `2A/e`): the sagitta of an arc whose chord L turns by θ.
+    pub sag_h_p95: f64,
+    pub sag_h_max: f64,
+    /// **Q5**: mesh defects. An edge used by one triangle is open, by more than
+    /// two non-manifold. Counted over edges that touch a kept triangle.
+    pub open_edges: usize,
+    pub nonmanifold_edges: usize,
+    /// Not one of Q1–Q5, reported beside them: manifold edges folded at or
+    /// beyond the crease (CAD feature edges, or faceting coarser than 30°).
+    pub crease_edges: usize,
+}
+
+/// [`mesh_quality_in`] over every triangle.
+pub fn mesh_quality(tris: &[[f32; 9]], h: f64) -> MeshQuality {
+    mesh_quality_in(tris, &vec![true; tris.len()], h)
+}
+
+/// Q1–Q5 over the triangles flagged in `keep`, with edge adjacency taken from
+/// ALL of `tris` — a region's own boundary is not an open edge.
+///
+/// Q3–Q5 read exact shared corners (welded at [`WELD_Q`]). A bisected element
+/// mesh (`condition`, `capped_edges`, the barycentric STL working mesh) has
+/// T-junctions that would read as open edges and hide folds, and bisection
+/// never changes the geometry, so on such a mesh take Q3–Q5 from the
+/// conforming facets the elements came from and Q1–Q2 from the elements.
+pub fn mesh_quality_in(tris: &[[f32; 9]], keep: &[bool], h: f64) -> MeshQuality {
+    use std::collections::HashMap;
+    assert_eq!(keep.len(), tris.len(), "keep mask is not over this mesh");
+    let pts = |t: &[f32; 9]| -> [[f64; 3]; 3] {
+        std::array::from_fn(|k| [t[3 * k] as f64, t[3 * k + 1] as f64, t[3 * k + 2] as f64])
+    };
+    let pct = |v: &mut Vec<f64>, q: f64| -> f64 {
+        if v.is_empty() {
+            return 0.0;
+        }
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[((v.len() as f64 * q) as usize).min(v.len() - 1)]
+    };
+    let mut q = MeshQuality::default();
+
+    // Q1, Q2: per element.
+    let (mut eh, mut asp) = (Vec::new(), Vec::new());
+    for (t, _) in tris.iter().zip(keep).filter(|(_, &k)| k) {
+        let p = pts(t);
+        let emax = norm(sub(p[1], p[0])).max(norm(sub(p[2], p[1]))).max(norm(sub(p[0], p[2])));
+        let area = 0.5 * norm(cross(sub(p[1], p[0]), sub(p[2], p[0])));
+        eh.push(emax / h);
+        asp.push(if area > 0.0 { emax * emax / (2.309401076758503 * area) } else { f64::INFINITY });
+    }
+    q.elements = eh.len();
+    if q.elements > 0 {
+        let n = q.elements as f64;
+        q.q1_in_window = eh.iter().filter(|&&e| e >= EDGE_H_WINDOW.0 && e <= EDGE_H_WINDOW.1).count() as f64 / n;
+        q.aspect_over_max = asp.iter().filter(|&&a| !(a <= MAX_ASPECT)).count() as f64 / n;
+        q.edge_h_min = eh.iter().cloned().fold(f64::INFINITY, f64::min);
+        q.edge_h_max = eh.iter().cloned().fold(0.0, f64::max);
+        q.edge_h_p50 = pct(&mut eh, 0.5);
+        q.aspect_max = asp.iter().cloned().fold(0.0, f64::max);
+        q.aspect_p50 = pct(&mut asp, 0.5);
+        q.aspect_p95 = pct(&mut asp, 0.95);
+        q.aspect_p99 = pct(&mut asp, 0.99);
+    }
+
+    // Q3–Q5: welded edges → incident triangles.
+    let key = |p: [f64; 3]| -> [i64; 3] { std::array::from_fn(|d| (p[d] / WELD_Q).round() as i64) };
+    let mut edges: HashMap<([i64; 3], [i64; 3]), Vec<u32>> = HashMap::with_capacity(tris.len() * 2);
+    for (i, t) in tris.iter().enumerate() {
+        let p = pts(t);
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            let (ka, kb) = (key(p[a]), key(p[b]));
+            if ka == kb {
+                continue; // a collapsed edge is no edge
+            }
+            edges.entry(if ka < kb { (ka, kb) } else { (kb, ka) }).or_default().push(i as u32);
+        }
+    }
+    let unit_normal = |t: &[f32; 9]| -> Option<([f64; 3], f64)> {
+        let p = pts(t);
+        let c = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+        let l = norm(c);
+        (l > 0.0).then(|| ([c[0] / l, c[1] / l, c[2] / l], 0.5 * l))
+    };
+    // Sorted so the statistics do not depend on HashMap order.
+    let mut list: Vec<(&([i64; 3], [i64; 3]), &Vec<u32>)> = edges.iter().collect();
+    list.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let (mut th, mut sag) = (Vec::new(), Vec::new());
+    for ((ka, kb), inc) in list {
+        if !inc.iter().any(|&i| keep[i as usize]) {
+            continue;
+        }
+        match inc.len() {
+            1 => q.open_edges += 1,
+            2 => {}
+            _ => {
+                q.nonmanifold_edges += 1;
+                continue;
+            }
+        }
+        if inc.len() != 2 {
+            continue;
+        }
+        let (Some((na, aa)), Some((nb, ab))) = (unit_normal(&tris[inc[0] as usize]), unit_normal(&tris[inc[1] as usize])) else {
+            continue;
+        };
+        let d = dot(na, nb);
+        // The same comparison `smooth_to_corners` makes: below the crease
+        // cosine the two elements are different surfaces.
+        if d < CREASE_COS {
+            q.crease_edges += 1;
+            continue;
+        }
+        q.smooth_edges += 1;
+        let theta = d.clamp(-1.0, 1.0).acos();
+        if theta.to_degrees() < FOLD_MIN_DEG {
+            continue;
+        }
+        q.folded_edges += 1;
+        let e = norm(sub(
+            [ka[0] as f64 * WELD_Q, ka[1] as f64 * WELD_Q, ka[2] as f64 * WELD_Q],
+            [kb[0] as f64 * WELD_Q, kb[1] as f64 * WELD_Q, kb[2] as f64 * WELD_Q],
+        ));
+        let width = if e > 0.0 { (aa + ab) / e } else { 0.0 };
+        th.push(theta.to_degrees());
+        sag.push(width * theta / (8.0 * h));
+    }
+    q.theta_max = th.iter().cloned().fold(0.0, f64::max);
+    q.theta_p95 = pct(&mut th, 0.95);
+    q.sag_h_max = sag.iter().cloned().fold(0.0, f64::max);
+    q.sag_h_p95 = pct(&mut sag, 0.95);
+    q
+}
+
 /// Trilinear sample that insists on FULL active support: if any node carrying
 /// weight is inactive the point is refused outright, rather than renormalized
 /// over what is left.
@@ -928,6 +1331,258 @@ mod tests {
         // must exhaust and give up, not rescue the element from thin air.
         assert_eq!(f.quality.shifted, 0);
         assert!(f.values("s1", &opts())[0].is_nan());
+    }
+
+    fn tri_area(t: &[f32; 9]) -> f64 {
+        let p: [[f64; 3]; 3] = std::array::from_fn(|k| [t[3 * k] as f64, t[3 * k + 1] as f64, t[3 * k + 2] as f64]);
+        0.5 * norm(cross(sub(p[1], p[0]), sub(p[2], p[0])))
+    }
+
+    fn edges_of(t: &[f32; 9]) -> [f64; 3] {
+        let p: [[f64; 3]; 3] = std::array::from_fn(|k| [t[3 * k] as f64, t[3 * k + 1] as f64, t[3 * k + 2] as f64]);
+        [norm(sub(p[1], p[0])), norm(sub(p[2], p[1])), norm(sub(p[0], p[2]))]
+    }
+
+    /// The three slivers §29 conditions: a needle (one short edge), a cap (one
+    /// near-straight angle, which an edge-ratio test alone passes) and a
+    /// right-triangle strip (half of a long quad split on its diagonal). All
+    /// start above the shell's drop limit.
+    fn slivers() -> [(&'static str, [f32; 9]); 3] {
+        [
+            ("needle", [0.0, 0.0, 0.0, 8.0, 0.1, 0.0, 8.0, -0.1, 0.0]),
+            ("cap", [0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 4.0, 0.2, 0.0]),
+            ("strip", [0.0, 0.0, 0.0, 0.0, 1.3, 0.0, 60.0, 1.3, 0.0]),
+        ]
+    }
+
+    /// Area of `els` (with their parent all 0) in elements at or under `a`.
+    fn area_frac_at_most(els: &[[f32; 9]], h: f64, a: f64) -> f64 {
+        let tot: f64 = els.iter().map(tri_area).sum();
+        els.iter().filter(|t| mesh_quality(&[**t], h).aspect_max <= a).map(tri_area).sum::<f64>() / tot
+    }
+
+    /// §29.4: a sliver is split until every child is within the 2.5 aspect
+    /// cap or under the h/4 floor, `capped_edges` semantics (dec. 3), and no
+    /// child is longer than h at its median edge; the area is kept.
+    #[test]
+    fn condition_splits_slivers_to_aspect_2_5() {
+        let h = 1.0;
+        for (name, t) in slivers() {
+            assert!(mesh_quality(&[t], h).aspect_max > MAX_ASPECT, "{name} is not a sliver");
+            let (out, parent) = condition(&[t], h);
+            assert!(out.len() > 1, "{name} was not split");
+            assert!(parent.iter().all(|&p| p == 0));
+            let mut area = 0.0;
+            for c in &out {
+                let mut e = edges_of(c);
+                e.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                assert!(e[2] <= 2.5 * e[0] * (1.0 + 1e-6) || e[2] <= 0.25 * h, "{name}: child edges {e:?} break the 2.5 cap");
+                assert!(e[1] <= h * (1.0 + 1e-6), "{name}: child median edge {} > h", e[1]);
+                area += tri_area(c);
+            }
+            // f32 midpoints of non-dyadic corners: the area is kept to rounding.
+            assert!((area / tri_area(&t) - 1.0).abs() < 1e-6, "{name}: area {area} vs {}", tri_area(&t));
+        }
+    }
+
+    /// What dec. 3 cannot do, pinned so it is not rediscovered: bisection keeps
+    /// the smallest angle. The needle's apex children stay slivers at the
+    /// floor, and the strip reproduces itself — a fifth of its area or more
+    /// stays above aspect 3 however small h gets.
+    #[test]
+    fn bisection_keeps_the_smallest_angle() {
+        for (name, t) in slivers() {
+            for h in [0.5, 0.25] {
+                let (out, _) = condition(&[t], h);
+                let q = mesh_quality(&out, h);
+                let good = area_frac_at_most(&out, h, 3.0);
+                println!("  bisection {name} h {h}: {} elements, aspect p50 {:.2} p95 {:.1} max {:.1}, over {MAX_ASPECT}: {:.3}, area at aspect <= 3: {good:.3}", out.len(), q.aspect_p50, q.aspect_p95, q.aspect_max, q.aspect_over_max);
+                if name != "cap" {
+                    assert!(q.aspect_max > MAX_ASPECT, "{name} h {h}: bisection removed every sliver (max {})", q.aspect_max);
+                }
+                if name == "strip" {
+                    assert!(good < 0.8, "{name} h {h}: {good:.3} of the area at aspect <= 3");
+                }
+            }
+        }
+    }
+
+    /// §29 dec. 9: the sliced arm turns the same three slivers into elements
+    /// no longer than ~h, with nearly all the area near-equilateral; only an
+    /// acute tip under h/4 stays thin. Plane and area are kept. Fat facets
+    /// (an equilateral, a right isosceles, an obtuse 120° one) come out as good
+    /// as they went in.
+    #[test]
+    fn slicing_removes_slivers() {
+        let fat: [(&'static str, [f32; 9]); 3] = [
+            ("equilateral", [0.0, 0.0, 0.0, 6.0, 0.0, 0.0, 3.0, 5.196_152, 0.0]),
+            ("right isosceles", [0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0, 0.0]),
+            ("obtuse 120", [0.0, 0.0, 0.0, 6.0, 0.0, 0.0, 3.0, 1.732_051, 0.0]),
+        ];
+        for (name, t) in slivers().into_iter().chain(fat) {
+            for h in [0.5, 0.25] {
+                let (out, parent) = condition_sliced(&[t], h);
+                assert!(parent.iter().all(|&p| p == 0));
+                let q = mesh_quality(&out, h);
+                let good = area_frac_at_most(&out, h, 3.0);
+                let tiny = out.iter().filter(|c| mesh_quality(&[**c], h).aspect_max > 5.0).map(|c| edges_of(c).iter().cloned().fold(0.0, f64::max)).fold(0.0, f64::max);
+                println!("  sliced {name} h {h}: {} elements, aspect p50 {:.2} p95 {:.1} max {:.1}, over {MAX_ASPECT}: {:.3}, area at aspect <= 3: {good:.4}, edge/h {:.2}..{:.2}, longest element over aspect 5 {tiny:.3}", out.len(), q.aspect_p50, q.aspect_p95, q.aspect_max, q.aspect_over_max, q.edge_h_min, q.edge_h_max);
+                let area: f64 = out.iter().map(tri_area).sum();
+                assert!((area / tri_area(&t) - 1.0).abs() < 1e-6, "{name} h {h}: area {area} vs {}", tri_area(&t));
+                assert!(out.iter().all(|c| c[2] == 0.0 && c[5] == 0.0 && c[8] == 0.0), "{name}: left the plane");
+                // Winding kept: every element's normal is the parent's.
+                let wz = |c: &[f32; 9]| (c[3] - c[0]) * (c[7] - c[1]) - (c[4] - c[1]) * (c[6] - c[0]);
+                assert!(out.iter().all(|c| wz(c) * wz(&t) > 0.0), "{name}: flipped element");
+                assert!(good >= 0.95, "{name} h {h}: only {good:.3} of the area at aspect <= 3");
+                assert!(tiny <= 0.3 * h, "{name} h {h}: a sliver {tiny:.3} mm long is not a tip");
+                assert!(q.edge_h_max <= 1.5, "{name} h {h}: element {:.2} h long", q.edge_h_max);
+            }
+        }
+    }
+
+    /// Both conditioners on 3 000 random facets — any shape from equilateral
+    /// to hair-thin, any size from 0.05 to 40 h, any orientation in 3D: the
+    /// children tile the parent (area to 1e-5), stay in its plane and keep its
+    /// winding. No input shape may make either of them lose surface.
+    #[test]
+    fn conditioners_tile_random_facets() {
+        let mut s = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let h = 0.5;
+        for _ in 0..3000 {
+            let scale = 0.05 * h * (800.0f64).powf(rnd());
+            let c = [rnd() * 50.0, rnd() * 50.0, rnd() * 50.0];
+            let mut p = [[0.0f64; 3]; 3];
+            for v in p.iter_mut() {
+                for d in 0..3 {
+                    v[d] = c[d] + scale * (rnd() - 0.5);
+                }
+            }
+            // Squash toward a line about a third of the time: slivers.
+            if rnd() < 0.35 {
+                let f = 10f64.powf(-3.0 * rnd());
+                for d in 0..3 {
+                    p[2][d] = p[0][d] + 0.5 * (p[1][d] - p[0][d]) + f * (p[2][d] - 0.5 * (p[0][d] + p[1][d]));
+                }
+            }
+            let t: [f32; 9] = std::array::from_fn(|i| p[i / 3][i % 3] as f32);
+            let a0 = tri_area(&t);
+            if !(a0 > 1e-9) {
+                continue;
+            }
+            let pv: [[f64; 3]; 3] = std::array::from_fn(|k| [t[3 * k] as f64, t[3 * k + 1] as f64, t[3 * k + 2] as f64]);
+            let n0 = cross(sub(pv[1], pv[0]), sub(pv[2], pv[0]));
+            let n0 = [n0[0] / (2.0 * a0), n0[1] / (2.0 * a0), n0[2] / (2.0 * a0)];
+            for (name, (out, parent)) in [("bisection", condition(&[t], h)), ("sliced", condition_sliced(&[t], h))] {
+                assert!(parent.iter().all(|&q| q == 0));
+                let a: f64 = out.iter().map(tri_area).sum();
+                // Corners are rounded to f32 (~1e-7 of the coordinate, which
+                // reaches 75 mm here): each child's area moves by up to its
+                // perimeter times that.
+                let perim: f64 = out.iter().map(|e| edges_of(e).iter().sum::<f64>()).sum();
+                let tol = 1e-5 * a0 + perim * 75.0 * f32::EPSILON as f64;
+                assert!((a - a0).abs() < tol, "{name}: area {a} vs {a0} (tol {tol:.1e}) for {t:?}");
+                for e in &out {
+                    let q: [[f64; 3]; 3] = std::array::from_fn(|k| [e[3 * k] as f64, e[3 * k + 1] as f64, e[3 * k + 2] as f64]);
+                    for v in &q {
+                        let off = dot(sub(*v, pv[0]), n0).abs();
+                        assert!(off < 1e-5 * scale.max(1.0) + 1e-5, "{name}: a corner {off} off the parent plane");
+                    }
+                    let ne = cross(sub(q[1], q[0]), sub(q[2], q[0]));
+                    // Winding: a child of real size must face the parent's way.
+                    if norm(ne) > 1e-9 * scale * scale {
+                        assert!(dot(ne, n0) > 0.0, "{name}: flipped child of {t:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// §29.4: conditioning changes element shapes, never the surface. A planar
+    /// patch on dyadic coordinates keeps its plane and its area to the bit, and
+    /// each parent's children tile exactly that parent.
+    #[test]
+    fn condition_keeps_a_planar_patch_exactly() {
+        let z = 3.0f32;
+        let tris: Vec<[f32; 9]> = vec![
+            [0.0, 0.0, z, 8.0, 0.0, z, 8.0, 8.0, z],
+            [0.0, 0.0, z, 8.0, 8.0, z, 0.0, 8.0, z],
+        ];
+        let (out, parent) = condition(&tris, 1.0);
+        assert!(out.len() >= 128, "only {} elements", out.len());
+        assert!(out.iter().all(|t| t[2] == z && t[5] == z && t[8] == z), "an element left the plane");
+        for (p, t) in tris.iter().enumerate() {
+            let a: f64 = out.iter().zip(&parent).filter(|(_, &q)| q as usize == p).map(|(c, _)| tri_area(c)).sum();
+            assert_eq!(a, tri_area(t), "parent {p}: children tile {a}, parent is {}", tri_area(t));
+        }
+        let total: f64 = out.iter().map(tri_area).sum();
+        assert_eq!(total, 64.0);
+        let q = mesh_quality(&out, 1.0);
+        assert_eq!(q.q1_in_window, 1.0, "edge/h {} … {}", q.edge_h_min, q.edge_h_max);
+        assert_eq!(q.folded_edges, 0, "a planar patch has no folds");
+    }
+
+    /// §29.4: Q3/Q4 on a polygonal cylinder, where both are known. Adjacent
+    /// side facets of an n-gon fold by 360°/n; the facet across that fold is
+    /// one chord 2r·sin(π/n) wide, so L·θ/8 must reproduce the exact sagitta
+    /// r(1 − cos(π/n)). The caps meet the side at 90° — creases, not faceting.
+    #[test]
+    fn quality_on_a_known_polygonal_cylinder() {
+        use crate::mesh::primitives::cylinder;
+        let (r, h) = (5.0f64, 0.5);
+        for n in [12usize, 24, 72] {
+            let m = cylinder([0.0, 0.0, 0.0], r as f32, 10.0, n);
+            let q = mesh_quality(&m.tris, h);
+            let theta = 360.0 / n as f64;
+            if n == 12 {
+                // Exactly the 30° crease: float noise decides each edge, so only
+                // the bound is meaningful.
+                assert!(q.theta_max <= 30.0 + 1e-3);
+            } else {
+                assert!((q.theta_max - theta).abs() < 1e-3, "n {n}: θ max {} vs {theta}", q.theta_max);
+                assert!((q.theta_p95 - theta).abs() < 1e-3, "n {n}: θ p95 {}", q.theta_p95);
+                let sag = r * (1.0 - (std::f64::consts::PI / n as f64).cos()) / h;
+                assert!((q.sag_h_max / sag - 1.0).abs() < 0.01, "n {n}: sag/h {} vs exact {sag}", q.sag_h_max);
+                assert_eq!(q.folded_edges, n, "n {n}: one fold per side seam");
+            }
+            assert_eq!(q.crease_edges + q.smooth_edges, 3 * m.tris.len() / 2, "every edge is manifold");
+            assert_eq!((q.open_edges, q.nonmanifold_edges), (0, 0), "a closed cylinder");
+        }
+    }
+
+    /// §29.4: Q5 on a cut mesh. A closed box has no defects; removing a
+    /// triangle opens its three edges; a fin glued to an existing edge makes
+    /// that edge non-manifold and leaves the fin's own two edges open. A kept
+    /// REGION of a closed mesh is not open along its own boundary.
+    #[test]
+    fn open_and_nonmanifold_edges_on_a_cut_mesh() {
+        use crate::mesh::primitives::boxx;
+        let b = boxx([0.0; 3], [4.0, 4.0, 4.0]).tris;
+        let q = mesh_quality(&b, 1.0);
+        assert_eq!((q.open_edges, q.nonmanifold_edges), (0, 0));
+        assert_eq!(q.smooth_edges, 6, "the six face diagonals");
+        assert_eq!(q.crease_edges, 12, "the twelve box edges");
+
+        let cut: Vec<[f32; 9]> = b[1..].to_vec();
+        let q = mesh_quality(&cut, 1.0);
+        assert_eq!((q.open_edges, q.nonmanifold_edges), (3, 0));
+
+        let mut fin = b.clone();
+        // On the box edge (0,0,0)-(0,0,4), sticking out along −x−y.
+        fin.push([0.0, 0.0, 0.0, 0.0, 0.0, 4.0, -2.0, -2.0, 2.0]);
+        let q = mesh_quality(&fin, 1.0);
+        assert_eq!((q.open_edges, q.nonmanifold_edges), (2, 1));
+
+        // One face of the closed box as the region: no open edges.
+        let keep: Vec<bool> = (0..b.len()).map(|i| i < 2).collect();
+        let q = mesh_quality_in(&b, &keep, 1.0);
+        assert_eq!(q.elements, 2);
+        assert_eq!((q.open_edges, q.nonmanifold_edges), (0, 0));
     }
 
     /// RIM RECOVERY. An element whose own inward probe runs PARALLEL to a

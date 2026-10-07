@@ -69,7 +69,7 @@ fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 /// Dense STEP face of every triangle of `mesh`: the face of the nearest
 /// triangle of `step` (centroid to triangle).
-fn faces_by_proximity(mesh: &TriMesh, step: &Part) -> Vec<u32> {
+pub(crate) fn faces_by_proximity(mesh: &TriMesh, step: &Part) -> Vec<u32> {
     let bb: Vec<([f64; 3], [f64; 3])> = step
         .mesh
         .tris

@@ -2671,6 +2671,46 @@ The question (Stefan, 2026-10-07): can an STL be **conditioned** into an accepta
 | 6 | Baseline | The **STEP shell** (meshStep auto tessellation, today's gated path) at the same part, load case, h and placement. "No worse than what ships" is the bar. Error against the reference is reported for both. |
 | 7 | BCs on STL arms | STL-like variants are produced from the STEP, so the bench knows their CAD faces. It uses them **only** to place loads and supports and to define the scored scope. The arm under test never sees them; it gets 10° patches like the app. Real exporter STLs get faces by proximity to the STEP (`s28stl::faces_by_proximity`). |
 | 8 | Deep-probe arm (report only) | §28 deep probe on raw STL, on the conditioned STL as the box surface, and on STEP. It feeds the open hook-STL observation (A1eq 12.67 MPa where cells read 20.30 and Ansys 19.8; Stefan's project file still to come). It is not part of the pass rule. |
+| 9 | Sliced arm (**added 2026-10-07, before any run**; Stefan's decision) | Found while building step 1: dec. 3's bisection **cannot remove slivers**. Longest-edge bisection never improves a triangle's smallest angle (Rivara). A needle keeps its apex angle down to the h/4 floor, and a right-triangle sliver, i.e. half of a long quad split on its diagonal (what CAD exports put on cylinders and extrusions), reproduces itself at every level. Measured on a 60 × 1.3 mm strip at h 0.5: median shell aspect 5.1, p95 40, 11 % of elements above `MAX_ASPECT`, 40 % of the area at aspect ≤ 3 (`bisection_keeps_the_smallest_angle`). Stefan: **keep dec. 3 graded** (P1 and the gate stay on it), and **add a reported arm** `surfshell::condition_sliced`. Each facet is cut by lines perpendicular to its longest edge, spaced at the local facet height clamped to [h/4, h]. Each line is divided at about that spacing (never over h), a steep stretch of facet boundary between two lines is divided in proportion to its slope, and neighbouring lines are joined on the shorter diagonal. A facet already within h and aspect 2.5, or under h/4, passes through. On the same strip it gives median aspect 1.76 and 99.9 % of the area at aspect ≤ 3; only acute tips under 0.27 h stay thin (`slicing_removes_slivers`, `conditioners_tile_random_facets`). It shares the conditioned arm's solve, BCs, scope, readers and Q1–Q5, and the frozen gate is evaluated on it for information. It is **not** in the deep-probe arm. |
+
+**Implementation notes, fixed before any run (2026-10-07):**
+
+1. **What is conditioned.** Both conditioners start from the **imported triangles** (`mesh_orig`), not the STL working mesh. The 1→4 barycentric split divides a sliver's short edge by the same n as its long one, so conditioning after it would start from needles n times thinner. `Model::from_import` avoids that split on STEP for the same reason.
+2. **Where Q1–Q5 are measured.** Q1 and Q2 are measured on the elements the reading is taken from. Q3–Q5 are measured on the **imported facets under them**. Every arm's element mesh is bisected (`capped_edges` on STEP, barycentric on STL, both conditioners), so it carries T-junctions that would read as open edges and hide folds. Bisection never changes the geometry, and adjacency is taken over the whole import, so a region's own boundary is not an open edge. `surfshell::mesh_quality_in(tris, keep, h)`.
+3. **Metric definitions.**
+   * **Q1:** the element's longest edge over h.
+   * **Q3:** fold angles over the manifold edges whose dihedral is under the crease, with the same comparison `smooth_to_corners` makes; folds under 0.1° (coplanar) are left out. Reported: p95 and max.
+   * **Q4:** L·θ/(8h), with L the two facets' mean height over the shared edge (2A/e), i.e. the facet width across the fold. It reproduces the polygonal cylinder's exact sagitta within 1 %.
+   * **Q5:** edges with one incident facet (open) or more than two (non-manifold).
+4. **The gate's fit, declared before stage A.**
+   * **Statistics:** one per metric: 1 − Q1, aspect p99 (Q2), θ max (Q3), sag/h max (Q4), open + non-manifold edges (Q5).
+   * **Gate form:** accept when every statistic is at or under its threshold.
+   * **Pass:** a seen reading passes when both its max and its 99.9th percentile are within ±3.0 points of T0.
+   * **Search:** exhaustive over thresholds at the observed values (plus "off").
+   * **Rule:** maximize the accepted passing readings with **no failing reading accepted**. Then tighten every threshold to the worst value among the accepted readings, which leaves the seen partition unchanged and is the conservative end.
+5. **"No max edge"** is `maxEdge` 1000 mm. meshStep's own docs describe a CAD export doing the same; `Infinity` would break its `maxEdge/40` floors.
+6. **Round cantilever.**
+   * **Geometry and load:** Ø10 × 60 mm, clamped at x = 0, pure bending (a moment on the x = 60 cap), so σ₁ = 4M/(πR³) along the whole band.
+   * **Scope:** the cylinder band x ∈ (18, 39).
+   * **T0:** 72 divisions × 0.5 mm stations. That is meshStep auto's own choice for this bar: chord tolerance 0.005 mm gives 5.1°, and max edge 0.5.
+   * **S5 / S15 / S30:** 72 / 24 / 12 divisions, each one full-length strip (no max edge).
+   * **SC:** coincides with S15 on this bar (15° binds at 24 divisions), so it is not run separately.
+7. **Readings.** A reading is (part, load case, h, placement, variant, reader). P1 is graded on all three readers and both statistics:
+   * **chip:** flat shell, max and 99.9th percentile over the scope elements that are not masked (BC triangles plus the §20 exclusion), as `surface_field` masks;
+   * **chipS:** the same over the smoothed corners;
+   * **card:** §27.6's Surface method. Elements whose box reaches the §27 box (refine 4, ±8) are scored by `scored_tris` (no cut faces, the BC exclusion); the 99.9th percentile follows the card's index rule.
+
+   Each reading's gate is evaluated on its own region: the chip's scope, or the card's box. A reading where T0 reads nothing is reported and left out; one where the arm reads nothing and T0 does fails.
+8. **Click and solves.** Each solve clicks its own painted max over the scope. Raw, conditioned and sliced share the STL solve and its click; T0 has its own. In stage B, the offset placements put every arm's grid origin at the STEP's lower bound − d·h, so the STL and STEP grids coincide.
+9. **Field kinds and references.**
+   * σ₁ for the cantilever (closed form) and the shafts (§10.6 axisymmetric references).
+   * von Mises for the hook (Ansys extrapolated 11.556 MPa, throat-wall scope), the groove and the notches (§13 / §28 axisymmetric references, levels 0–3).
+10. **Deep-probe arm.**
+    * **STEP:** its working mesh with CAD faces, not re-tessellated, as in `s28stl`.
+    * **Raw STL:** the STL working mesh with 10° patches.
+    * **Conditioned (dec. 3):** that mesh, with patches and BCs inherited.
+
+    Each reports A1eq's deepest value at the same click rule.
 
 ### 29.2 Benchmark (pre-registered 2026-10-07)
 
@@ -2685,7 +2725,12 @@ The question (Stefan, 2026-10-07): can an STL be **conditioned** into an accepta
 
 **Held-out (stage B; gate frozen first):**
 - U-notch (`unotchShaft.step`) and V-notch (`vnotch.step`), with their §28 axisymmetric references. The shell has never been run on them.
-- **Real-exporter STLs:** `hook5 v3.stl` (Ansys SpaceClaim export) plus default exports of two or three reference parts from Stefan's CAD. Their tessellations are new even where the geometry is seen.
+- **Real-exporter STLs:** `hook5 v3.stl` (Ansys SpaceClaim export) plus default exports of two or three reference parts from Stefan's CAD. Their tessellations are new even where the geometry is seen. **Fixed 2026-10-07, before any run** (Stefan's exports in `testparts/`, all closed and manifold, in the STEP's frame):
+  * the 0.5 mm groove at three export settings: `roudnbarwithnotchcoarse.stl` (410 triangles), `roundbarwithnotch_medium.stl` (1 396) and `roundBarWithNotch.stl` (21 600). T0 is `shaftWithGroove.step`; `testparts/roundBarwithNotch.step` is the same file but for its timestamp. Three load cases, as the groove.
+  * the hook at two settings: `CNCKTestHook_coarse.stl` (1 006) and `CNCKTestHook_fine.stl` (4 168). T0 is the repo's `CNCKTestHook.step`, whose entity ids the bench binds; the STLs share its frame. The Ansys load case, as the hook.
+  * **a new part:** `shaftWithGroove (1).stl` (12 096) with its STEP. It is Ø12 × 50 with a U-notch at x = 25: 0.4 mm wide, 2 mm deep, root radius 0.2. Fixed at x = 0, the U-notch's three load cases on x = 50. The reference is the axisymmetric ladder (`UNotch { r 6, rg 0.2, depth 2 }`), and faces are found by geometry. The slot is 0.8 / 1.6 cells wide at h 0.5 / 0.25, so the global model bridges it (§28.6). P1 is relative to T0, which reads the same field, so the run still counts.
+
+  Every real export is read at both h and all three placements, against T0.
 
 **Tessellation variants per STEP** (`scripts/stressbench/tess-variants.mjs`, cached under `target/s29/geom`):
 - **T0:** meshStep auto, the STEP arm.
@@ -2695,6 +2740,7 @@ The question (Stefan, 2026-10-07): can an STL be **conditioned** into an accepta
 **Arms per variant:**
 - **raw:** the app's STL working mesh, i.e. barycentric split to diag/60 and 10° patches.
 - **conditioned:** dec. 3.
+- **sliced:** dec. 9 (added before any run). Reported, not graded.
 - **T0:** the baseline.
 
 **Resolution:** h 0.5 and 0.25 at the app grid. Stage B adds the offsets (0.5, 0, 0)·h and (0.25, 0.25, 0.25)·h.
@@ -2718,8 +2764,8 @@ _Empty until stage A runs. Filled with the thresholds, the seen-set table they w
 
 ### 29.4 Build order
 
-1. **Core:** `surfshell::condition(tris, h) -> (tris, parent)`, and `surfshell::mesh_quality(tris, h) -> MeshQuality` (Q1–Q5). Unit tests: a sliver is split to aspect ≤ 2.5; a planar patch keeps its area exactly; Q3/Q4 on a known polygonal cylinder; open and non-manifold counts on a cut mesh. No change to `shell_stress`.
-2. **Bench:** `stressbench s29` per §29.2. Reuse `readers.rs` "shell" / "shellS", `s28stl.rs` (face mapping, STL working mesh) and the §28 reference loaders.
+1. **Core:** `surfshell::condition(tris, h) -> (tris, parent)`, and `surfshell::mesh_quality(tris, h) -> MeshQuality` (Q1–Q5). Unit tests: a sliver is split to aspect ≤ 2.5; a planar patch keeps its area exactly; Q3/Q4 on a known polygonal cylinder; open and non-manifold counts on a cut mesh. No change to `shell_stress`. **Built 2026-10-07**, plus `mesh_quality_in` (a kept region, adjacency from the whole mesh) and dec. 9's `condition_sliced`. "Split to aspect ≤ 2.5" holds in `capped_edges`' own terms (edge ratio, or under the h/4 floor); `bisection_keeps_the_smallest_angle` pins what that leaves. Both conditioners tile 3 000 random facets (area, plane, winding). `regbench --check` +0.000 %.
+2. **Bench:** `stressbench s29` per §29.2. Reuse `readers.rs` "shell" / "shellS", `s28stl.rs` (face mapping, STL working mesh) and the §28 reference loaders. **Built 2026-10-07** (`stressbench/s29.rs`, `--stage A|B`, `--no-deep`). It was committed with dec. 9 and the implementation notes before any run. Readings go to `target/s29/readings_<stage>.tsv`.
 3. **Stage A** on the seen set. Fit the gate, write §29.3, commit.
 4. **Stage B** on the held-out set. Write `docs/stressbench-results.md` §17 and §29.5 here.
 5. **Stop for Stefan's decision.**

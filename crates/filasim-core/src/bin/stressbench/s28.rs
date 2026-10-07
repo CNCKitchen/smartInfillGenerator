@@ -49,18 +49,18 @@ const NU: f64 = 0.3;
 /// The held-out part (DESIGN §28.3).
 pub const UNOTCH: UNotch = UNotch { r: 8.0, rg: 0.4, depth: 2.0, zg: 25.0, len: 50.0 };
 /// `gen-unotch-step.mjs` entity ids: end x = 0, end x = L, notch faces.
-const UN_FIXED: u32 = 71;
-const UN_LOAD: u32 = 135;
-const UN_NOTCH: [u32; 3] = [102, 95, 114];
+pub(crate) const UN_FIXED: u32 = 71;
+pub(crate) const UN_LOAD: u32 = 135;
+pub(crate) const UN_NOTCH: [u32; 3] = [102, 95, 114];
 /// DESIGN §28.7's held-out part: Ø20, depth 3, root r 0.5, flanks 10° off radial.
 pub const VNOTCH: VNotch = VNotch { r: 10.0, rg: 0.5, depth: 3.0, zg: 25.0, len: 50.0, alpha: 10.0 };
 /// `gen-unotch-step.mjs … 10` entity ids (the same numbering as the U-notch).
-const VN_FIXED: u32 = 71;
-const VN_LOAD: u32 = 135;
-const VN_NOTCH: [u32; 3] = [102, 95, 114];
-const GR_FIXED: u32 = 54;
-const GR_LOAD: u32 = 56;
-const GR_NOTCH: [u32; 1] = [55];
+pub(crate) const VN_FIXED: u32 = 71;
+pub(crate) const VN_LOAD: u32 = 135;
+pub(crate) const VN_NOTCH: [u32; 3] = [102, 95, 114];
+pub(crate) const GR_FIXED: u32 = 54;
+pub(crate) const GR_LOAD: u32 = 56;
+pub(crate) const GR_NOTCH: [u32; 1] = [55];
 
 pub(crate) fn root() -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")

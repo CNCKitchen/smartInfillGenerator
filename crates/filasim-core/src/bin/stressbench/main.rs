@@ -40,6 +40,7 @@ mod reliability;
 mod render;
 mod s28;
 mod s28stl;
+mod s29;
 mod shaftcase;
 mod smooth;
 mod stage1;
@@ -261,6 +262,18 @@ fn main() {
             s28stl::run(&mut md, &hs, global);
             print!("{md}");
             write_out(if global { "s28_stl_hook_global.md" } else { "s28_stl_hook.md" }, &md);
+        }
+        "s29" => {
+            // DESIGN §29: the surface shell on STL imports (stage A fits the
+            // gate on the seen set, stage B grades P1 on the held-out set).
+            let stage = arg_value(&args, "--stage").unwrap_or_else(|| "A".into());
+            let def = if stage == "B" { "unotch,vnotch,exports" } else { "cant,t7,t8,groove,hook" };
+            let fams: Vec<String> = arg_value(&args, "--fam").unwrap_or_else(|| def.into()).split(',').map(|x| x.to_string()).collect();
+            let hs: Vec<f64> = arg_value(&args, "--h").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_else(|| vec![0.5, 0.25]);
+            let deep = !args.iter().any(|a| a == "--no-deep");
+            let mut md = String::new();
+            s29::run(&mut rows, &mut md, &stage, &fams, &hs, deep);
+            write_out(&arg_value(&args, "--out").unwrap_or_else(|| format!("s29_{}.md", if stage == "B" { "held" } else { "seen" })), &md);
         }
         "s28bodies" => {
             let mut md = String::new();
