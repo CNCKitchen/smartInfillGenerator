@@ -18,6 +18,7 @@ import { useShallow } from "zustand/shallow";
 import { useStore } from "../store";
 import { format } from "../units";
 import { HelpTip, InfoTip } from "./HelpTip";
+import { MMB, MmbButton } from "./mmb";
 import { OPT_HELP } from "./helptext";
 import { NumInput } from "./NumInput";
 import { Section } from "./Section";
@@ -269,9 +270,17 @@ export function SettingsOptimizer() {
         <>
           <div className="toolrow">
             <HelpTip help={OPT_HELP.settingsApply}>
-              <button disabled={!!s.busy} onClick={() => void s.applySettingsWinner()}>
+              {/* A recommendation waiting to be taken outranks the station's
+                  own run button for the middle click — until it is applied. */}
+              <MmbButton
+                mmb="Apply settings & verify"
+                when={!applied}
+                priority={MMB.station + 1}
+                disabled={!!s.busy}
+                onClick={() => void s.applySettingsWinner()}
+              >
                 {applied ? "Re-verify settings" : "Apply settings & verify"}
-              </button>
+              </MmbButton>
             </HelpTip>
           </div>
           {s.settingsApplied && (

@@ -6,6 +6,7 @@ import { useStore } from "../store";
 import { NumInput } from "./NumInput";
 import { format } from "../units";
 import { isIsotropic } from "../types";
+import { MMB, useMmbConfirm } from "./mmb";
 export function SettingsModal() {
   const s = useStore(
     useShallow((s) => ({
@@ -25,6 +26,12 @@ export function SettingsModal() {
       setAskImportUnit: s.setAskImportUnit,
     }))
   );
+  useMmbConfirm({
+    when: s.settingsOpen,
+    priority: MMB.dialog,
+    label: "Close settings",
+    run: () => s.openSettings(false),
+  });
   if (!s.settingsOpen) return null;
   return (
     <div className="modalback" onClick={() => s.openSettings(false)}>

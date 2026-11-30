@@ -8,6 +8,7 @@
 
 import { useState } from "react";
 import { useStore } from "../store";
+import { MMB, MmbButton } from "./mmb";
 
 export function SupportModal() {
   const open = useStore((s) => s.supportOpen);
@@ -59,9 +60,14 @@ export function SupportModal() {
             />
             Don’t show this again
           </label>
-          <button className="primary" onClick={() => closeSupport(dontShow)}>
+          <MmbButton
+            mmb="Close & Continue"
+            priority={MMB.dialog}
+            className="primary"
+            onClick={() => closeSupport(dontShow)}
+          >
             Close &amp; Continue
-          </button>
+          </MmbButton>
         </div>
       </div>
     </div>

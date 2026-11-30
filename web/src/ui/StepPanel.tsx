@@ -22,9 +22,10 @@ import { UnitInput } from "./UnitInput";
 import { isIsotropic, RESULT_FIELDS, type Bc, type ForceMode, type LoadStep, type PatternKey } from "../types";
 import { shrinkFromPhysics, ROOM_TEMP_C } from "../materials";
 import { fmtDisp, fmtLen, lenUnit, rampCss } from "./fmt";
-import { BC_HELP, bcLabel, KIND_DOT, KIND_LABEL, SUPPORT_KINDS } from "./bcmeta";
+import { BC_HELP, bcLabel, KIND_DOT, KIND_LABEL, SELECTION_LESS_KINDS, SUPPORT_KINDS } from "./bcmeta";
 import { HelpTip, InfoTip } from "./HelpTip";
 import { Section } from "./Section";
+import { MMB, MmbButton, useMmbConfirm } from "./mmb";
 import { ANALYZE_HELP, BUILD_HELP, EXPORT_HELP, MODEL_HELP, OPT_HELP, PROP_HELP } from "./helptext";
 import { SettingsOptimizer } from "./SettingsOptimizer";
 import { ValidateOrientation } from "./ValidateOrientation";
@@ -50,7 +51,7 @@ const SLICER_NAMES = {
 const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
 
 const HEAD: Record<number, { title: string; sub: string }> = {
-  1: { title: "Model", sub: "Drop an STL, 3MF, or STEP — units are mm." },
+  1: { title: "Model", sub: "Drop a STEP (recommended for stress analysis), STL, or 3MF — units are mm." },
   2: { title: "Boundary conditions", sub: "Where the part is held, how it is loaded." },
   3: { title: "Properties", sub: "Material and print settings." },
   4: { title: "Analyze", sub: "Grid resolution, then static deflection, stress & safety — or natural frequencies." },
@@ -259,6 +260,7 @@ function StepModel() {
       fileName: s.fileName,
       model: s.model,
       isSample: s.isSample,
+      isStep: s.stepInfo !== null,
       loadFile: s.loadFile,
       tool: s.tool,
       setTool: s.setTool,
@@ -299,9 +301,21 @@ function StepModel() {
             {fmtLen(s.model!.bbox[4] - s.model!.bbox[1])} ×{" "}
             {fmtLen(s.model!.bbox[5] - s.model!.bbox[2])} {lenUnit()}
           </div>
+          {/* DESIGN §29: the surface stress reading stays STEP-only (no mesh
+              check can certify it on an STL), and the §28 deep probe is only
+              validated on the CAD surface — so say so where the file is chosen. */}
+          {!s.isStep && (
+            <div className="warnrow">
+              Mesh file: for stress analysis, import the part as STEP if you can. The Surface stress reading
+              needs the exact CAD surface, and Local refinement is only validated on it.
+            </div>
+          )}
         </div>
       ) : (
-        <div className="dim drophint">…or drop a file into the viewport. STL units set on import.</div>
+        <div className="dim drophint">
+          …or drop a file into the viewport. STEP is recommended for stress analysis; STL units are set on
+          import.
+        </div>
       )}
       {s.model && <AssemblyComponents />}
       {s.model && (
@@ -587,6 +601,31 @@ function StepBcs() {
   const [foughtSelection, setFoughtSelection] = useState(false);
   const supports = s.bcs.filter((bc) => SUPPORT_KINDS.includes(bc.kind));
   const loads = s.bcs.filter((bc) => !SUPPORT_KINDS.includes(bc.kind));
+  // Middle-click = OK, in two stages: picking first, then the values. While
+  // picking, MMB confirms the selection into the row's editor (tool back to
+  // orbit, the row stays open for the numbers); with picking done, or for a
+  // condition that has no numbers, it closes the row. Nothing selected yet:
+  // nothing to confirm, and the press does nothing.
+  const picking = !!activeBc && bcPicking(activeBc, s.tool);
+  useMmbConfirm({
+    when: !!activeBc,
+    priority: MMB.pick,
+    label: picking
+      ? s.tool === "pickdir"
+        ? "Stop picking direction"
+        : "Confirm selection"
+      : `Done: ${activeBc ? bcLabel(activeBc) : ""}`,
+    enabled:
+      s.tool === "pickdir" ||
+      (!!activeBc && (SELECTION_LESS_KINDS.includes(activeBc.kind) || activeBc.tris.length > 0)),
+    run: () => {
+      const st = useStore.getState();
+      const bc = st.bcs.find((b) => b.id === st.activeBcId);
+      if (!bc) return;
+      if (bcPicking(bc, st.tool)) st.setTool("orbit");
+      else st.setActiveBc(null);
+    },
+  });
   return (
     <>
       {/* Multi-step setups only: the pill bar decides which case the lists
@@ -715,31 +754,43 @@ function StepBcs() {
       )}
       {s.activeBcId && s.tool === "select" && (
         <div className="hint">
-          Click surfaces to add to the highlighted condition — right-click removes. Esc or clicking
-          another step returns to orbiting.
+          Click surfaces to add to the highlighted condition — right-click removes, middle-click
+          confirms. Esc or clicking another step returns to orbiting.
         </div>
       )}
       {s.activeBcId && s.tool === "brush" && (
         <div className="hint">
           Paint surfaces to add to the highlighted condition — paint with the right mouse button to
-          erase, scroll over the part to resize the brush. Orbit, pan and zoom stay active beside
-          the part; Esc returns to orbiting.
+          erase, scroll over the part to resize the brush, middle-click to confirm. Orbit, pan and
+          zoom stay active beside the part; Esc returns to orbiting.
         </div>
       )}
       {s.activeBcId && s.tool === "pickdir" && (
         <div className="hint">
-          Pick-direction is armed — click a triangle to aim the force along its normal. Esc returns
-          to orbiting.
+          Pick-direction is armed — click a triangle to aim the force along its normal. Middle-click
+          or Esc returns to orbiting.
         </div>
       )}
       {s.activeBcId && s.tool === "orbit" && (
         <div className="hint">
           Choose <b>Pick surface</b> or <b>Brush</b> to assign surfaces to the highlighted
-          condition. Orbiting is always active.
+          condition. Orbiting is always active; middle-click closes the condition.
         </div>
       )}
     </>
   );
+}
+
+/** Conditions whose row has no numbers to enter: confirming the selection is
+ *  the whole job, so the middle click closes them straight away. */
+const NO_VALUE_KINDS: Bc["kind"][] = ["fixed", "frictionless"];
+
+/** Is the middle click's FIRST stage (confirm the selection, keep the row open
+ *  for its numbers) the one that applies? An acceleration has nothing to pick. */
+function bcPicking(bc: Bc, tool: string): boolean {
+  if (tool === "pickdir") return true;
+  if (tool !== "select" && tool !== "brush") return false;
+  return !SELECTION_LESS_KINDS.includes(bc.kind) && !NO_VALUE_KINDS.includes(bc.kind);
 }
 
 // Load steps (FEA load cases) — DESIGN §13. Two halves that used to be one
@@ -2288,13 +2339,13 @@ function StepAnalyze() {
           Check setup
         </button>
         {modal ? (
-          <button onClick={() => void s.runModal()} disabled={!!s.busy}>
+          <MmbButton mmb="Run modal" onClick={() => void s.runModal()} disabled={!!s.busy}>
             Run modal
-          </button>
+          </MmbButton>
         ) : (
-          <button onClick={() => void s.runSolve()} disabled={!!s.busy}>
+          <MmbButton mmb="Solve once" onClick={() => void s.runSolve()} disabled={!!s.busy}>
             Solve once
-          </button>
+          </MmbButton>
         )}
       </div>
       {s.check && (
@@ -2398,9 +2449,14 @@ function StepBuildSim() {
         </>
       )}
       <HelpTip help={BUILD_HELP.run}>
-        <button className="primary" onClick={() => void s.runSolve()} disabled={!!s.busy}>
+        <MmbButton
+          mmb="Run build simulation"
+          className="primary"
+          onClick={() => void s.runSolve()}
+          disabled={!!s.busy}
+        >
           Run build simulation
-        </button>
+        </MmbButton>
       </HelpTip>
       {bp && (
         <div className="group">
@@ -2951,9 +3007,14 @@ function StepOptimize() {
           </div>
         </Section>
 
-        <button className="primary" onClick={() => void s.runOptimize()} disabled={!!s.busy}>
+        <MmbButton
+          mmb={solid ? "Optimize shape" : "Optimize infill"}
+          className="primary"
+          onClick={() => void s.runOptimize()}
+          disabled={!!s.busy}
+        >
           {solid ? "Optimize shape" : "Optimize infill"}
-        </button>
+        </MmbButton>
         {s.optProgress && (
           <div className="progress">
             <div

@@ -921,6 +921,13 @@ interface AppState {
   /** Deformation exaggeration from before a refinement zeroed it — restored on
    *  close. Same handshake the reaction view uses (`reactionPrevDeform`). */
   refinePrevDeform: number | null;
+  /** The legend from before a refinement reading pinned its critical end to
+   *  the box's extreme (`prev`), and what it pinned (`applied`). Handed back
+   *  when the reading goes away — unless the legend was changed meanwhile. */
+  refineLegend: {
+    prev: [number | null, number | null];
+    applied: [number | null, number | null];
+  } | null;
   /** Retained, selectable results for the Results view's switcher. */
   results: ResultEntry[];
   /** Which retained result the Results (deformed) view is showing — a
@@ -2191,10 +2198,13 @@ export interface SceneEvents {
   /** Display-only orientation preview (DESIGN §15): rotate the part so the
    *  given layer normal (part frame) points up; null restores the true pose. */
   onOrientationPreview?: (dir: [number, number, number] | null) => void;
-  /** DESIGN §27 — the local-refinement box outline (nulls clear). */
+  /** DESIGN §27 — the local-refinement box outline (nulls clear). `nested`:
+   *  the §28 nested box the overlay is read on; the outer box then draws
+   *  dashed, as the box that was solved only to drive it. */
   onRefineBox?: (
     lo: [number, number, number] | null,
-    hi?: [number, number, number]
+    hi?: [number, number, number],
+    nested?: { lo: [number, number, number]; hi: [number, number, number] }
   ) => void;
   /** DESIGN §27 — the refined box drawn in place (null clears). */
   onRefineHull?: (data: RefineOverlay | null) => void;
@@ -2251,7 +2261,7 @@ const SURFACE_FIELD_RE = /^(s1|s2|s3|vm|svm|sxx|syy|szz|sxy|syz|szx|sf|sfm|sfz)$
  *     surface and is false on a cut face, where it reads ~0.35× the truth. */
 export function surfaceResultBlockedReason(s: AppState): string | null {
   if (s.stepInfo === null) {
-    return "Needs a STEP import — on a mesh file the triangles are the element mesh and their quality is unknown.";
+    return "Needs a STEP import. On a mesh file this reading depends on how the file was triangulated, and no check of the triangles can tell when it is right. For stress analysis, import the part as STEP.";
   }
   if (!SURFACE_FIELD_RE.test(s.resultField)) {
     return "Only stress and safety-factor fields have a surface reading.";
@@ -2275,7 +2285,12 @@ export function surfaceResultBlockedReason(s: AppState): string | null {
  *  needs and the reason it is gated rather than merely warned about.
  *
  *  (`surfshell` still drops slivers and reports the edge-length distribution —
- *  the gate is the first line of defence, not the only one.) */
+ *  the gate is the first line of defence, not the only one.)
+ *
+ *  DESIGN §29 tested opening it to STL (conditioned elements + a quality gate
+ *  on Q1–Q5): no gate exists. The peak depends on the element mesh itself, so
+ *  well-shaped STL meshes still read 5–65 points apart. The gate stays, and
+ *  the UI recommends STEP for stress analysis instead. */
 export function surfaceRefinable(s: AppState): boolean {
   return s.stepInfo !== null;
 }
@@ -2284,7 +2299,7 @@ export function surfaceRefinable(s: AppState): boolean {
  *  than leaving a dead control with no explanation. */
 export function surfaceRefineBlockedReason(s: AppState): string | null {
   if (surfaceRefinable(s)) return null;
-  return "Surface reading needs a STEP import — a mesh file's triangles are the element mesh here, and their quality is unknown.";
+  return "Surface reading needs a STEP import. On a mesh file it depends on how the file was triangulated, and no check of the triangles can tell when it is right. For stress analysis, import the part as STEP.";
 }
 
 /** The print structure the walls-resolved run rebuilds — null for a Solid
@@ -2378,6 +2393,46 @@ function widenToReported(
   const hi = Math.max(f.value, iv ? iv[1] : f.value);
   if (!range) return [lo, hi];
   return [Math.min(range[0], lo), Math.max(range[1], hi)];
+}
+
+/** Pin the legend's CRITICAL end to the box: the top to its max on a stress
+ *  field, the bottom to its min on a safety factor (the red end there). The
+ *  other end stays as the user had it. Still one scale for both surfaces
+ *  (§27 dec. 15) — only its end moves, so the box's peak saturates instead of
+ *  sitting somewhere mid-scale under a hotter spot elsewhere on the part. */
+function pinRefineLegend(
+  set: (p: Partial<AppState>) => void,
+  get: () => AppState,
+  range: [number, number] | null,
+  field: string
+): void {
+  restoreRefineLegend(set, get);
+  if (!range) return;
+  const s = get();
+  const sf = refineHeadlineKind(field) === "sf";
+  let min = sf ? range[0] : s.legendMin;
+  let max = sf ? s.legendMax : range[1];
+  // A user bound on the other end that would invert the scale goes back to auto.
+  if (min !== null && max !== null && !(max > min)) {
+    if (sf) max = null;
+    else min = null;
+  }
+  set({ refineLegend: { prev: [s.legendMin, s.legendMax], applied: [min, max] }, legendMin: min, legendMax: max });
+  sceneEvents.onLegendRange?.(min, max);
+}
+
+/** Hand the legend back as it was before `pinRefineLegend` — only if it is
+ *  still what was pinned. A manual edit or the fit button is the user's own
+ *  choice, and a result/field switch has already reset it for the new plot. */
+function restoreRefineLegend(set: (p: Partial<AppState>) => void, get: () => AppState): void {
+  const s = get();
+  const rl = s.refineLegend;
+  if (!rl) return;
+  set({ refineLegend: null });
+  if (s.legendMin === rl.applied[0] && s.legendMax === rl.applied[1]) {
+    set({ legendMin: rl.prev[0], legendMax: rl.prev[1] });
+    sceneEvents.onLegendRange?.(rl.prev[0], rl.prev[1]);
+  }
 }
 
 /** DESIGN §28 dec. 8–9: before a Solid voxel probe on a STEP import, have
@@ -4641,6 +4696,7 @@ export const useStore = create<AppState>((set, get) => ({
   refine: null,
   refineOffer: null,
   refinePrevDeform: null,
+  refineLegend: null,
   results: [],
   activeResultId: null,
   resultEpochs: { ...ZERO_EPOCHS },
@@ -6385,6 +6441,7 @@ export const useStore = create<AppState>((set, get) => ({
       },
     });
     sceneEvents.onRefineHull?.(null);
+    restoreRefineLegend(set, get);
     await priceRefineBox(set, get);
   },
 
@@ -6397,6 +6454,7 @@ export const useStore = create<AppState>((set, get) => ({
     // leaving old numbers next to a new outline.
     set({ refine: { ...r, halfCells: n, result: null, range: null, error: null } });
     sceneEvents.onRefineHull?.(null);
+    restoreRefineLegend(set, get);
     await priceRefineBox(set, get);
   },
 
@@ -6405,6 +6463,7 @@ export const useStore = create<AppState>((set, get) => ({
     if (!r || r.busy || r.tier === tier) return;
     set({ refine: { ...r, tier, result: null, range: null, error: null } });
     sceneEvents.onRefineHull?.(null);
+    restoreRefineLegend(set, get);
     await priceRefineBox(set, get);
   },
 
@@ -6420,6 +6479,7 @@ export const useStore = create<AppState>((set, get) => ({
     const surface: RefineSurface = mode === "voxel" ? r.surface : "stl";
     set({ refine: { ...r, mode, surface, result: null, range: null, error: null } });
     sceneEvents.onRefineHull?.(null);
+    restoreRefineLegend(set, get);
     await priceRefineBox(set, get);
   },
 
@@ -6433,16 +6493,13 @@ export const useStore = create<AppState>((set, get) => ({
       sceneEvents.onRefineHull?.(ov.data);
       const now = get().refine;
       if (now) {
-        set({
-          refine: {
-            ...now,
-            surface: ov.surface,
-            range: widenToReported(ov.range, now.result, now.field),
-          },
-        });
+        const range = widenToReported(ov.range, now.result, now.field);
+        set({ refine: { ...now, surface: ov.surface, range } });
+        pinRefineLegend(set, get, range, now.field);
       }
     } catch {
       sceneEvents.onRefineHull?.(null);
+      restoreRefineLegend(set, get);
     }
   },
 
@@ -6492,6 +6549,14 @@ export const useStore = create<AppState>((set, get) => ({
       const surface: RefineSurface = out.deep ? "stl" : r.surface;
       const ov = await fetchRefineOverlay(r.field, surface);
       sceneEvents.onRefineHull?.(ov.data);
+      // The overlay is clipped to the DEEPEST box. When the gate nested, that
+      // is a quarter-width box inside the one outlined, so outline it too —
+      // otherwise the picture looks like a fraction of the box was simulated.
+      const lv = out.deep?.levels;
+      if (lv && lv.length === 2) {
+        sceneEvents.onRefineBox?.(lv[0].lo, lv[0].hi, { lo: lv[1].lo, hi: lv[1].hi });
+      }
+      const range = widenToReported(ov.range, out, r.field);
       set({
         refine: {
           ...now,
@@ -6499,13 +6564,14 @@ export const useStore = create<AppState>((set, get) => ({
           stage: null,
           result: out,
           surface: ov.surface,
-          range: widenToReported(ov.range, out, r.field),
+          range,
         },
       });
+      pinRefineLegend(set, get, range, r.field);
       if (out.deep) {
         const d = out.deep;
         const last = d.levels[d.levels.length - 1];
-        const rho = last.rhoCells === null ? "flat" : `${last.rhoCells.toFixed(1)} cells/radius`;
+        const rho = last.rhoCells === null || last.rhoCells >= 1e4 ? "flat" : `${last.rhoCells.toFixed(1)} cells/radius`;
         const fc = d.facets;
         appendLog(
           set,
@@ -6556,6 +6622,7 @@ export const useStore = create<AppState>((set, get) => ({
     }
     sceneEvents.onRefineBox?.(null);
     sceneEvents.onRefineHull?.(null);
+    restoreRefineLegend(set, get);
     void engine.clearRefine().catch(() => {});
   },
 

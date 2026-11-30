@@ -29,6 +29,34 @@ interface Callout {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
+/** Where a field peaks: soup vertex indices + values. */
+interface Extremes {
+  minIdx: number;
+  maxIdx: number;
+  minVal: number;
+  maxVal: number;
+}
+
+/** Min/max over the finite values; null when there are none. */
+function scanExtremes(values: Float32Array | ArrayLike<number>): Extremes | null {
+  let minIdx = -1;
+  let maxIdx = -1;
+  let minVal = Infinity;
+  let maxVal = -Infinity;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (v < minVal) {
+      minVal = v;
+      minIdx = i;
+    }
+    if (v > maxVal) {
+      maxVal = v;
+      maxIdx = i;
+    }
+  }
+  return minIdx < 0 ? null : { minIdx, maxIdx, minVal, maxVal };
+}
+
 /** Narrow view of the scene the callout/extreme overlays read. All accessors
  *  so the manager never holds stale references. */
 export interface CalloutHost {
@@ -96,8 +124,11 @@ export class CalloutManager {
   // Min/max value markers for the active result plot.
   private extremesOn = false;
   private extremesUnit = "";
-  private extremeData: { minIdx: number; maxIdx: number; minVal: number; maxVal: number } | null =
-    null;
+  private extremeData: Extremes | null = null;
+  /** §27: a drawn refinement OWNS the marks, as it owns the probe — the part
+   *  around it is ghosted. Read off the overlay's own (already deflected)
+   *  geometry; masked (NaN) vertices are never an extreme. */
+  private boxExtremes: (Extremes & { geom: THREE.BufferGeometry }) | null = null;
   // Min/max value marks as DOM overlays projected each frame (see `tick`), so
   // they keep a constant screen size and stay subtle — matching the hover
   // probe — instead of world-scaled sprites that balloon as you zoom in.
@@ -540,22 +571,15 @@ export class CalloutManager {
   }
 
   trackExtremes(values: Float32Array | ArrayLike<number>) {
-    let minIdx = 0;
-    let maxIdx = 0;
-    let minVal = Infinity;
-    let maxVal = -Infinity;
-    for (let i = 0; i < values.length; i++) {
-      const v = values[i];
-      if (v < minVal) {
-        minVal = v;
-        minIdx = i;
-      }
-      if (v > maxVal) {
-        maxVal = v;
-        maxIdx = i;
-      }
-    }
-    this.extremeData = { minIdx, maxIdx, minVal, maxVal };
+    this.extremeData = scanExtremes(values) ?? { minIdx: 0, maxIdx: 0, minVal: Infinity, maxVal: -Infinity };
+    this.updateExtremeMarkers();
+  }
+
+  /** The refinement overlay's surface + per-vertex values (null = none drawn;
+   *  the marks go back to the whole result). */
+  setBoxExtremes(geom: THREE.BufferGeometry | null, values?: Float32Array | ArrayLike<number>) {
+    const e = geom && values ? scanExtremes(values) : null;
+    this.boxExtremes = e && geom ? { ...e, geom } : null;
     this.updateExtremeMarkers();
   }
 
@@ -587,20 +611,22 @@ export class CalloutManager {
    *  chips. Visibility/placement of the DOM overlays happens in
    *  `projectExtremes`. */
   updateExtremeMarkers(positionsOnly = false) {
-    const { geom, disp } = this.host.resultGeometry();
+    const box = this.boxExtremes;
+    // The overlay's positions are already deflected, so it needs no disp.
+    const { geom, disp } = box ? { geom: box.geom, disp: true } : this.host.resultGeometry();
+    const d = box ?? this.extremeData;
     this.extremeVisible =
       this.extremesOn &&
       this.host.viewMode() === "deformed" &&
-      !!this.extremeData &&
+      !!d &&
       !!geom &&
       !!disp;
     const els = this.extremeEls;
-    if (!this.extremeVisible || !this.extremeData || !els) {
+    if (!this.extremeVisible || !d || !els) {
       this.projectExtremes(); // hide the overlays
       return;
     }
     const pos = (geom!.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
-    const d = this.extremeData;
     this.extremeWorld.min.set(pos[3 * d.minIdx], pos[3 * d.minIdx + 1], pos[3 * d.minIdx + 2]);
     this.extremeWorld.max.set(pos[3 * d.maxIdx], pos[3 * d.maxIdx + 1], pos[3 * d.maxIdx + 2]);
     // Third marker: the volumetric (interior) extreme, only when it BEATS the
@@ -608,7 +634,8 @@ export class CalloutManager {
     // duplicate the surface marker) — the true critical value then sits inside
     // the part (typically at the perimeter/infill interface). SF fields flip:
     // their critical extreme is the MIN.
-    const int = this.interior;
+    // Not with a box drawn: the volumetric extreme is the WHOLE part's.
+    const int = box ? null : this.interior;
     // Additive margin from the field's magnitude (multiplicative would invert
     // for signed fields whose extreme is negative).
     const eps = 0.02 * Math.max(Math.abs(d.minVal), Math.abs(d.maxVal));
@@ -623,8 +650,9 @@ export class CalloutManager {
       for (const el of [els.minDot, els.minChip, els.maxDot, els.maxChip]) {
         el.classList.toggle("flip", flip);
       }
-      els.minChip.textContent = `min ${this.fmtExtreme(d.minVal)}`;
-      els.maxChip.textContent = `max ${this.fmtExtreme(d.maxVal)}`;
+      const tag = box ? " (box)" : "";
+      els.minChip.textContent = `min${tag} ${this.fmtExtreme(d.minVal)}`;
+      els.maxChip.textContent = `max${tag} ${this.fmtExtreme(d.maxVal)}`;
       if (int) {
         els.intChip.textContent = int.flip
           ? `min (interior) ${this.fmtExtreme(int.min)}`

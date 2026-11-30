@@ -6,12 +6,15 @@
 // The dev/testing escape hatch lives in the nerd log.
 
 import { useStore } from "../store";
+import { MMB, useMmbConfirm } from "./mmb";
 
 const GITHUB_URL = "https://github.com/CNCKitchen/filaSim";
 
 export function Disclaimer() {
   const open = useStore((s) => s.disclaimerOpen);
   const consent = useStore((s) => s.consentDisclaimer);
+  // Consent has to be a deliberate click: the middle button does nothing here.
+  useMmbConfirm({ when: open, priority: MMB.locked, label: "Consent", enabled: false });
   if (!open) return null;
   return (
     <div className="modalback disclaimerback">

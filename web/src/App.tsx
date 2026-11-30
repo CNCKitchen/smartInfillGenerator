@@ -21,6 +21,7 @@ import { SupportBanner } from "./ui/SupportBanner";
 import { SupportModal } from "./ui/SupportModal";
 import { NerdLog } from "./ui/NerdLog";
 import { TitleTipLayer } from "./ui/HelpTip";
+import { installMmbConfirm } from "./ui/mmb";
 import { Viewer } from "./viewer/Viewer";
 import { useStore } from "./store";
 import { format } from "./units";
@@ -59,6 +60,9 @@ export function App() {
     const s = useStore.getState();
     if (!s.sampleSkipped) void s.loadSampleModel();
   }, []);
+
+  // Middle-click confirms whatever is waiting (ui/mmb.tsx).
+  useEffect(() => installMmbConfirm(), []);
 
   // Drag & drop anywhere in the window. Overlays (the empty-state drop card,
   // panels, chips) sit above the viewer canvas, so an element-scoped listener
@@ -199,7 +203,11 @@ function DropZone() {
     <div className="dropzone">
       <div className="dz-card">
         <b>Drop an STL, 3MF, or STEP here</b>
-        <div className="small">STL units are set on import — the file never leaves your browser.</div>
+        <div className="small">
+          For stress analysis, STEP is recommended: it carries the exact surface.
+          <br />
+          STL units are set on import — the file never leaves your browser.
+        </div>
         <input
           ref={fileRef}
           type="file"

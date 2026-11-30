@@ -10,6 +10,7 @@
 import { useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { useStore } from "../store";
+import { MMB, useMmbConfirm } from "./mmb";
 import {
   PRESETS,
   QUANTITIES,
@@ -31,6 +32,12 @@ export function UnitsModal() {
     }))
   );
   const [showAdvanced, setShowAdvanced] = useState(false);
+  useMmbConfirm({
+    when: s.unitsOpen,
+    priority: MMB.dialog,
+    label: "Close units",
+    run: () => s.openUnits(false),
+  });
   if (!s.unitsOpen) return null;
 
   const activePreset = presetOf(s.unitPrefs);

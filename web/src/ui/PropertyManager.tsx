@@ -10,6 +10,7 @@ import { Fragment, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { useStore } from "../store";
 import { NumInput } from "./NumInput";
+import { MMB, useMmbConfirm } from "./mmb";
 import { PropertyCharts } from "./PropertyCharts";
 import {
   CURVE_BOUNDS,
@@ -65,6 +66,12 @@ export function PropertyManagerModal() {
   const [selId, setSelId] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  useMmbConfirm({
+    when: s.open,
+    priority: MMB.dialog,
+    label: "Close property sets",
+    run: () => s.openPropsManager(false),
+  });
   if (!s.open) return null;
 
   const sel =

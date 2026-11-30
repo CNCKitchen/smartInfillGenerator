@@ -11,6 +11,7 @@ import { useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { useStore } from "../store";
 import { QUANTITIES } from "../units";
+import { MMB, MmbButton } from "./mmb";
 
 export function ImportUnitsModal() {
   const s = useStore(
@@ -63,9 +64,14 @@ export function ImportUnitsModal() {
 
         <div className="modalfoot">
           <button onClick={() => s.cancelImport()}>Cancel</button>
-          <button className="primary" onClick={() => s.confirmImport(unit, remember)}>
+          <MmbButton
+            mmb="Import"
+            priority={MMB.dialog}
+            className="primary"
+            onClick={() => s.confirmImport(unit, remember)}
+          >
             Import
-          </button>
+          </MmbButton>
         </div>
       </div>
     </div>

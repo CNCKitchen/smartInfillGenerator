@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { useStore } from "../store";
 import { NumInput } from "./NumInput";
+import { MMB, useMmbConfirm } from "./mmb";
 import { UnitInput } from "./UnitInput";
 import { MaterialCharts, materialColor } from "./MaterialCharts";
 import {
@@ -59,6 +60,14 @@ export function MaterialManagerModal() {
     wasOpen.current = s.open;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.open]);
+  useMmbConfirm({
+    when: s.open,
+    priority: MMB.dialog,
+    label: "Close materials",
+    run: () => s.openMaterialsManager(false),
+  });
+  // The typed reset confirmation is deliberate by design: no middle click.
+  useMmbConfirm({ when: s.open && confirmReset, priority: MMB.locked, label: "Reset", enabled: false });
   if (!s.open) return null;
 
   const idx = Math.min(Math.max(0, selIdx), s.materials.length - 1);

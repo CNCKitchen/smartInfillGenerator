@@ -138,7 +138,7 @@ export function Viewer() {
     sceneEvents.onSectionVolume = (data) => scene.setSectionVolume(data);
     // DESIGN §27 — local refinement: the box outline, the refined hull, and the
     // right-click pick that starts one.
-    sceneEvents.onRefineBox = (lo, hi) => scene.setRefineBox(lo, hi);
+    sceneEvents.onRefineBox = (lo, hi, nested) => scene.setRefineBox(lo, hi, nested);
     sceneEvents.onRefineHull = (d) => scene.setRefineHull(d);
     sceneEvents.onRefinePickHandler = (fn) => scene.setRefinePickHandler(fn);
     sceneEvents.onReactionForces = (items) => scene.setReactionForces(items);

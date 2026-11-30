@@ -13,6 +13,7 @@ import { NumInput } from "./NumInput";
 import { UnitInput } from "./UnitInput";
 import { bcLabel, KIND_DOT, BC_QUANTITY } from "./bcmeta";
 import { unitLabel } from "../units";
+import { MMB, MmbButton } from "./mmb";
 
 export function LoadStepsModal() {
   const s = useStore(
@@ -294,9 +295,14 @@ export function LoadStepsModal() {
 
         <div className="modalfoot">
           <button onClick={() => s.addLoadStep()}>+ Add load step</button>
-          <button className="primary" onClick={() => s.openLoadSteps(false)}>
+          <MmbButton
+            mmb="Done"
+            priority={MMB.dialog}
+            className="primary"
+            onClick={() => s.openLoadSteps(false)}
+          >
             Done
-          </button>
+          </MmbButton>
         </div>
       </div>
     </div>

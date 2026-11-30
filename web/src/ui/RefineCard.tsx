@@ -30,6 +30,7 @@ import type {
   RefineShellField,
 } from "../engine/EngineProtocol";
 import { format } from "../units";
+import { MMB, MmbButton, useMmbConfirm } from "./mmb";
 
 /** Card width; the position is clamped so it never leaves the viewport. */
 const W = 296;
@@ -165,6 +166,12 @@ function gapWarning(g: RefineGap) {
   );
 }
 
+/** A curvature radius past 10⁴ box cells is a flat face read through float
+ *  noise (a planar STL facet came back as 26,705,148 cells), not a radius. */
+function isFlat(rhoCells: number | null): boolean {
+  return rhoCells === null || rhoCells >= 1e4;
+}
+
 /** The headline for a §28 DEEP-PROBE reading: A1eq on the part surface in the
  *  deepest box, with what the card must not let a reader miss — how many box
  *  cells span the feature radius, whether a nested box ran, and, when the
@@ -174,12 +181,15 @@ function deepReading(d: RefineDeep, f: RefineDeepField, faceOk: boolean, gapFlag
   const last = d.levels[d.levels.length - 1];
   const sf = f.kind === "sf";
   const rho =
-    last.rhoCells === null
+    isFlat(last.rhoCells)
       ? "flat surface"
-      : `${last.rhoCells.toFixed(1)} cells per radius (ρ ≈ ${(last.rhoMm ?? 0).toFixed(2)} mm)`;
+      : `${last.rhoCells!.toFixed(1)} cells per radius (ρ ≈ ${(last.rhoMm ?? 0).toFixed(2)} mm)`;
   const facets = d.facets;
-  const facetLine =
-    d.surface === "retessellated" && facets && !("skipped" in facets)
+  // A mesh file gets its own line: there it is not only "can over-read" —
+  // §29.5 measured −33 … +27 % on coarse STL facets, both directions.
+  const facetLine = !d.stepImport
+    ? "read on the mesh file's own facets, where it is not validated: on coarse facets it was off by −33 … +27 % in testing. For stress analysis, import the part as STEP."
+    : d.surface === "retessellated" && facets && !("skipped" in facets)
       ? `read on ${facets.faces} re-tessellated CAD face${facets.faces === 1 ? "" : "s"} (facets ≤ the box cell)`
       : d.surfaceNote
         ? `read on the imported facets: ${d.surfaceNote}`
@@ -264,11 +274,13 @@ export function RefineMenu() {
   const top = Math.min(offer.screen.y + 2, window.innerHeight - 80);
   return (
     <div className="refinemenu" style={{ left, top }}>
-      <button
+      <MmbButton
+        mmb="Refine here"
+        priority={MMB.popup}
         onClick={() => void useStore.getState().beginRefine(offer.at, offer.screen)}
       >
         Refine here
-      </button>
+      </MmbButton>
       {deformed && (
         <div className="refinemenunote">shows the part undeformed while refining</div>
       )}
@@ -293,6 +305,10 @@ export function RefineCard() {
   );
   const r = s.refine;
   const ref = useRef<HTMLDivElement>(null);
+  // While a reading is on the card the middle button does nothing: it must
+  // not fall through to the station's Solve behind it. (Before the reading,
+  // the run button below is the target.) Esc / ✕ close the card.
+  useMmbConfirm({ when: !!r?.result, priority: MMB.card, label: "Local refinement", enabled: false });
 
   // Mouse wheel over the card resizes the box (§27 dec. 3 — slider AND wheel).
   // Non-passive so the page never scrolls under it.
@@ -444,13 +460,15 @@ export function RefineCard() {
       )}
 
       {!res && (
-        <button
+        <MmbButton
+          mmb="Refine here"
+          priority={MMB.card}
           className="refinerun"
           disabled={r.busy || over || !r.plan}
           onClick={() => void s.runRefine()}
         >
           {r.busy ? (r.mode === "surface" ? "Reading…" : (r.stage ?? "Refining…")) : "Refine here"}
-        </button>
+        </MmbButton>
       )}
 
       {r.error && <div className="refinebad">{r.error}</div>}
@@ -514,6 +532,12 @@ export function RefineCard() {
             ? shellReading(shellField, res.mode, gap !== null)
             : (() => {
                 const banded = f!.bound != null && f!.quality && f!.quality !== "resolved";
+                // The headline follows the display, and surface recovery no
+                // longer paints (off by default since 2026-08-03, the switch gone
+                // since 2026-10-06): the headline IS the raw cell max, which is
+                // the bound. An interval from a number to itself reads as two
+                // answers, so show one, labelled as the end it is.
+                const twoEnds = banded && stress(f!.bound!) !== value(f!);
                 const ok = (res.diag?.faceOk ?? true) && gap === null;
                 return (
                   <div className={`refinemain${ok ? "" : " provisional"}`}>
@@ -523,15 +547,21 @@ export function RefineCard() {
                     </div>
                     <div className="refinevalue">
                       {value(f!)}
-                      {banded && <span className="refinerange"> → {stress(f!.bound!)}</span>}
+                      {twoEnds && <span className="refinerange"> → {stress(f!.bound!)}</span>}
                     </div>
                     <div className="refinevs">
                       global read {globalValue(f!)} · <b>{delta(f!)}</b>
                     </div>
-                    {banded ? (
+                    {twoEnds ? (
                       <div className="refinequote">
                         estimate → bound (±{(100 * f!.band!).toFixed(1)} %, {f!.quality}) — the
                         feature is not fully resolved even here: <b>quote the bound</b>
+                      </div>
+                    ) : banded ? (
+                      <div className="refinequote">
+                        ±{(100 * f!.band!).toFixed(1)} % discretization · {f!.quality} — the feature
+                        is not fully resolved even here. This is the cell maximum, <b>the upper end</b>:
+                        the true peak is likely lower.
                       </div>
                     ) : (
                       f!.band != null && (
@@ -700,10 +730,12 @@ export function RefineCard() {
             {deep &&
               deep.levels.map((l, i) => (
                 <div className="refinerow small" key={i}>
-                  <label>{i === 0 ? "Box" : "Nested box"}</label>
+                  <label>
+                    {i > 0 ? "Nested box" : deep.levels.length === 2 ? "Box (dashed)" : "Box"}
+                  </label>
                   <b className={l.faceOk ? "" : "bad"}>
                     h {l.h.toFixed(3)} · {l.cells.toLocaleString()} cells ·{" "}
-                    {l.rhoCells === null ? "flat" : `${l.rhoCells.toFixed(1)} c/r`}
+                    {isFlat(l.rhoCells) ? "flat" : `${l.rhoCells!.toFixed(1)} c/r`}
                   </b>
                 </div>
               ))}
@@ -718,7 +750,8 @@ export function RefineCard() {
           </div>
           <div className="refinefoot">
             Grey = excluded from the reading (driven faces, supports). Colours show the estimate;
-            hover and pinned values read the box, not the part behind it. ⤢ fits the legend to it.
+            hover, pinned values and the min/max marks read the box, not the part behind it. The
+            legend&apos;s red end is set to the box&apos;s extreme; ⤢ fits both ends to it.
             <br />A reading, not a result — nothing here changes the reported safety factor.
           </div>
         </>

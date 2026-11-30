@@ -229,7 +229,7 @@ export class SceneManager {
   private optShapeMesh: THREE.Mesh | null = null;
   // DESIGN §27 local refinement: the box outline, the refined hull, and the
   // right-click pick handler that starts one.
-  private refineBoxLines: THREE.LineSegments | null = null;
+  private refineBoxLines: THREE.LineSegments[] = [];
   /** §28.6: the critical voxels, red — shown in the Mesh view only. */
   private gapGroup = new THREE.Group();
   private gapDisposables: { dispose(): void }[] = [];
@@ -2949,15 +2949,25 @@ export class SceneManager {
   }
 
   /** The refinement box outline, drawn as soon as the user picks a point so the
-   *  size slider has something to move. `null` clears it. */
-  setRefineBox(lo: [number, number, number] | null, hi?: [number, number, number]) {
-    if (this.refineBoxLines) {
-      this.scene.remove(this.refineBoxLines);
-      this.refineBoxLines.geometry.dispose();
-      (this.refineBoxLines.material as THREE.Material).dispose();
-      this.refineBoxLines = null;
+   *  size slider has something to move. `null` clears it. With `nested` (a §28
+   *  deep probe whose gate fired) the nested box — the one the overlay is read
+   *  on — is the solid outline and the outer box goes faint and dashed. */
+  setRefineBox(
+    lo: [number, number, number] | null,
+    hi?: [number, number, number],
+    nested?: { lo: [number, number, number]; hi: [number, number, number] }
+  ) {
+    for (const l of this.refineBoxLines) {
+      this.scene.remove(l);
+      l.geometry.dispose();
+      (l.material as THREE.Material).dispose();
     }
-    if (lo && hi) {
+    this.refineBoxLines = [];
+    const outline = (
+      lo: [number, number, number],
+      hi: [number, number, number],
+      material: THREE.LineBasicMaterial
+    ) => {
       const c: number[] = [];
       const v = (i: number): [number, number, number] => [
         i & 1 ? hi[0] : lo[0],
@@ -2972,12 +2982,35 @@ export class SceneManager {
       for (const [a, b] of EDGES) c.push(...v(a), ...v(b));
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.Float32BufferAttribute(c, 3));
-      this.refineBoxLines = new THREE.LineSegments(
-        geo,
-        new THREE.LineBasicMaterial({ color: 0xffb224, depthTest: false, transparent: true })
-      );
-      this.refineBoxLines.renderOrder = 5;
-      this.scene.add(this.refineBoxLines);
+      const lines = new THREE.LineSegments(geo, material);
+      if (material instanceof THREE.LineDashedMaterial) lines.computeLineDistances();
+      lines.renderOrder = 5;
+      this.scene.add(lines);
+      this.refineBoxLines.push(lines);
+    };
+    if (lo && hi) {
+      if (nested) {
+        const dash = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 40;
+        outline(
+          lo,
+          hi,
+          new THREE.LineDashedMaterial({
+            color: 0xffb224,
+            dashSize: dash,
+            gapSize: dash,
+            opacity: 0.55,
+            depthTest: false,
+            transparent: true,
+          })
+        );
+        outline(
+          nested.lo,
+          nested.hi,
+          new THREE.LineBasicMaterial({ color: 0xffb224, depthTest: false, transparent: true })
+        );
+      } else {
+        outline(lo, hi, new THREE.LineBasicMaterial({ color: 0xffb224, depthTest: false, transparent: true }));
+      }
     }
     this.refreshView();
   }
@@ -3049,6 +3082,10 @@ export class SceneManager {
       this.refineHullOn = true;
       this.applyRefinePositions();
     }
+    // Min/max marks read the box while it is drawn, the whole result otherwise.
+    const ov = this.refineOverlay;
+    if (ov && ov.values.length * 3 === ov.base.length) this.callouts.setBoxExtremes(ov.geo, ov.values);
+    else this.callouts.setBoxExtremes(null);
     this.refreshView();
   }
 
@@ -3094,6 +3131,7 @@ export class SceneManager {
     move(o.geo, o.base, o.disp);
     o.geo.computeVertexNormals();
     if (o.lineGeo && o.lineBase) move(o.lineGeo, o.lineBase, o.lineDisp);
+    this.callouts.updateExtremeMarkers(true); // box marks ride the deflection
   }
 
   /** Fired on right-click over the result surface: the world point picked and

@@ -1821,8 +1821,8 @@ re-tessellated.
   * The open observation (A1eq 12.67 MPa where cells read 20.30, Stefan's screenshot) does not
     reproduce with the bench's click rule.
   * It needs his project file, as `s28stl` concluded.
-* **On coarse STL facets the probe is unreliable**, at −33 … +46 %. That is §28 dec. 10's facet note,
-  measured. Conditioning the surface does not help it, because A1eq reads the facets' own normals.
+* **On coarse STL facets the probe is unreliable**: −33 … +27 % on the raw working mesh the app
+  uses, −33 … +46 % conditioned. That is §28 dec. 10's facet note, measured, in both directions. Conditioning the surface does not help it, because A1eq reads the facets' own normals.
 
 ### 17.6 Verdict and STOP
 

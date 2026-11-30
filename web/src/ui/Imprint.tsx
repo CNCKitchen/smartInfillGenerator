@@ -5,10 +5,12 @@
 // (§ 5 DDG / Art. 13 DSGVO). Opened from the status strip.
 
 import { useStore } from "../store";
+import { MMB, useMmbConfirm } from "./mmb";
 
 export function ImprintModal() {
   const open = useStore((s) => s.imprintOpen);
   const close = useStore((s) => s.openImprint);
+  useMmbConfirm({ when: open, priority: MMB.dialog, label: "Close", run: () => close(false) });
   if (!open) return null;
   return (
     <div className="modalback" onClick={() => close(false)}>
