@@ -99,6 +99,7 @@ self.onmessage = async (ev: MessageEvent<EngineWorkerRequest>) => {
     switch (msg.op) {
       case "load": {
         model?.free();
+        model = null; // a throwing constructor must not leave the freed wrapper behind ("null pointer passed to rust")
         const loadBytes = new Uint8Array(msg.bytes);
         model = new ModelCtor(loadBytes, msg.name);
         lastModel = { bytes: loadBytes, name: msg.name };
@@ -119,6 +120,7 @@ self.onmessage = async (ev: MessageEvent<EngineWorkerRequest>) => {
       }
       case "loadMesh": {
         model?.free();
+        model = null; // a throwing constructor must not leave the freed wrapper behind ("null pointer passed to rust")
         model = ModelCtor.from_mesh(
           msg.positions,
           msg.indices,
@@ -787,6 +789,7 @@ self.onmessage = async (ev: MessageEvent<EngineWorkerRequest>) => {
           return;
         }
         model?.free();
+        model = null; // a throwing constructor must not leave the freed wrapper behind ("null pointer passed to rust")
         model = new ModelCtor(modelBytes, name);
         lastModel = { bytes: modelBytes, name };
         pendingProject = projBytes;
@@ -871,10 +874,16 @@ self.onmessage = async (ev: MessageEvent<EngineWorkerRequest>) => {
     }
     (self as unknown as Worker).postMessage({ id: msg.id, ok: true });
   } catch (e) {
+    // A Rust panic traps as RuntimeError("unreachable") and can leave the
+    // model's borrow flag stuck: drop it (don't free — that can trap again).
+    const trapped = e instanceof WebAssembly.RuntimeError;
+    if (trapped) model = null;
     (self as unknown as Worker).postMessage({
       id: msg.id,
       ok: false,
-      error: e instanceof Error ? e.message : String(e),
+      error: trapped
+        ? `internal engine error (${e.message}) — please reload the page and report the file`
+        : e instanceof Error ? e.message : String(e),
     } satisfies WorkerErrorMessage);
   }
 };
